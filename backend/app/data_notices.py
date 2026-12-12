@@ -7,7 +7,7 @@ NOTICE_FILENAME = "DATA_LICENSE_NOTICE.md"
 
 
 def _text_values(*values: object) -> list[str]:
-    return [str(value).strip() for value in values if str(value).strip()]
+    return [str(value).strip() for value in values if value is not None and str(value).strip()]
 
 
 def _license_links(value: object) -> list[str]:
@@ -37,6 +37,10 @@ def data_license_notice_markdown(evidence: dict[str, Any]) -> str:
         collection.get("license"),
     )
     reuse_terms = _text_values(evidence.get("license_note"), source.get("redistribution"))
+    if evidence.get("processing"):
+        reuse_terms.append(f"Processing applied to this extract — {evidence['processing']}")
+    if evidence.get("export_note"):
+        reuse_terms.append(str(evidence["export_note"]))
     license_links = _license_links(collection.get("license_links"))
     source_urls = evidence.get("source_urls") or []
     if isinstance(source_urls, str):
@@ -53,7 +57,7 @@ def data_license_notice_markdown(evidence: dict[str, Any]) -> str:
         f"- Provider: {evidence.get('provider') or 'Not declared'}",
         f"- Product: {evidence.get('product') or 'Not declared'}",
         "",
-        "## Required attribution",
+        "## Source credit",
         "",
     ]
     lines.extend(f"- {value}" for value in dict.fromkeys(attribution))
@@ -65,6 +69,19 @@ def data_license_notice_markdown(evidence: dict[str, Any]) -> str:
     lines.extend(f"- {value}" for value in dict.fromkeys(license_links))
     if not license_declarations and not reuse_terms and not license_links:
         lines.append("- No license or reuse terms were declared in the source record.")
+    if review := evidence.get("retrospective_review"):
+        lines.extend(["", "## Retrospective license review", "",
+                      f"- Reviewed after download on {review['terms_reviewed']}",
+                      f"- {review['attribution']}", f"- {review['source_license_summary']}",
+                      f"- {review['license_note']}"])
+        lines.extend(f"- {url}" for url in review["terms_urls"])
+    if warning := evidence.get("review_warning"):
+        lines.extend(["", warning])
+    if boundary := evidence.get("clip_boundary"):
+        lines.extend(["", "## Clipping boundary", "",
+                      f"- {boundary['source']} · {boundary['credit']}", f"- {boundary['license']}"])
+        if boundary.get("url"):
+            lines.append(f"- {boundary['url']}")
     lines.extend(["", "## Source records", ""])
     lines.extend(f"- {url}" for url in dict.fromkeys(str(url) for url in source_urls if url))
     if not source_urls:

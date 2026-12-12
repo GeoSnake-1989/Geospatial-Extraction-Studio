@@ -2,7 +2,7 @@
 
 ## Download the portable Windows app
 
-**[Download Geospatial Extraction Studio Portable 0.4.6](https://github.com/GeoSnake-1989/Geospatial-Extraction-Studio/releases/download/v0.4.6/Geospatial-Extraction-Studio-Portable-0.4.6.zip)** (approximately 125 MB)
+**[Download Geospatial Extraction Studio Portable 0.4.4](https://github.com/GeoSnake-1989/Geospatial-Extraction-Studio/releases/download/v0.4.4/Geospatial-Extraction-Studio-Portable-0.4.4.zip)** (approximately 125 MB)
 
 Extract the entire ZIP, then run `GeospatialExtractionStudio.exe`. No installer,
 Python, Node.js, administrator access, or OpenAI connection is required. The
@@ -18,13 +18,59 @@ GitHub repository. Do not publish its parent workspace as the repository
 root; the parent can contain planning material outside this project's license
 and release controls.
 
+## Workspace tools in the development build
+
+Run `start.bat` from this checkout. The portable release linked above predates
+these changes. After moving a checkout, reinstall the locked frontend packages
+from `frontend` if Windows directory links still point at the old location.
+
+- **Projects & saved areas** stores a named snapshot in the local SQLite database.
+  Set the dataset label before saving. Reopening restores the area, active
+  dataset references, source choices, preview detail and OSM settings. Recheck
+  survey, year and date choices against the current provider catalog. Removing
+  a project leaves its datasets in place. Deleting a dataset removes its files
+  even if a saved project references it.
+- **Library** opens saved terrain, imagery and OSM exports. Open a result to
+  restore its rectangle. Use **Load older datasets** to page through history.
+- **Expand** fills the window with the shared map. Press Escape to restore the
+  split view. On wide screens drag the divider, or focus it and use arrow keys.
+  Double-click the divider to reset it.
+- **Terrain layers** appears after opening a real DEM. Select saved imagery
+  and/or OSM data to overlay the elevation preview. The app aligns a display
+  image of up to 1,024 pixels on its longest side to the DEM grid. Vector
+  outlines use the first 2,000 preview features. Overlays are for display and
+  do not change downloaded rasters. If WebGL 2 is unavailable, use the 2D
+  elevation colors and move the pointer to sample the decimated grid. Blank
+  cells indicate NoData. The 3D viewer uses the actual raster dimensions for
+  newly acquired terrain. Older projected previews without stored dimensions
+  use an approximation based on their requested extent.
+- **Reproject or clip raster** creates a separate ZIP from the active DEM or
+  imagery. Enter a horizontal EPSG code, provide a single WGS84 GeoJSON Polygon
+  or MultiPolygon geometry or Feature (up to 5 MB), or combine both. A place
+  boundary selected in OSM can also be reused after switching workflows. Raster
+  acquisition still uses the rectangle. Clipping masks cells outside the
+  polygon. CRS changes use bilinear resampling with a 100 million pixel output
+  limit. No vertical transformation is performed. Keep the package's source
+  evidence and provider notice with the derived data.
+- **Batch queue** snapshots current extraction settings for each added job.
+  Configure each job before adding it. **Run queue** starts them in sequence.
+  Keep the window open. Unstarted jobs are held only in the tab and pause on
+  failure or cancellation. The retry button submits the current form settings.
+  **Cancel extraction** stops at the next safe checkpoint, which may be after
+  a provider request finishes. Saving a completed dataset cannot be interrupted.
+  Interrupted progress checks reconnect automatically.
+- NAIP checks export eligibility for the selected year or combination of tiles.
+  **Coverage only** means the app could not verify the terms for that selection.
+  Choose another year or source, or use **Recheck** to refresh the catalog.
+
 ## Combined workflows
 
 ### Elevation
 
 - Search U.S. places covered by the USGS 3DEP seamless service.
 - Draw rectangles with mouse, pen, or touch; accidental near-zero drags are ignored.
-- Use USGS 3DEP seamless as the single elevation source.
+- Choose USGS 3DEP seamless or a NOAA Digital Coast raster DEM survey.
+- With NOAA, check survey footprints for the selected rectangle, choose one dataset, and extract at that survey's raster spacing. NOAA coverage is survey-specific and may contain NoData gaps.
 - Request bounded float32 GeoTIFF extracts from the USGS 3DEP seamless dynamic service on an adaptive approximately 10-meter grid, capped to the service and local-processing limits.
 - Build a bounded derivative for the interactive Three.js terrain viewer.
 - Adjust ArcGIS-style vertical exaggeration continuously from a flat `0×` surface through `4×`; `1×` preserves real-world vertical-to-horizontal scale.
@@ -43,6 +89,29 @@ and release controls.
 - Preserve a JSON source-item manifest containing acquisition dates, source asset URLs, resolution, CRS, and selected tile identifiers.
 - Store each aerial GeoTIFF, preview, source manifest, and human-readable source-evidence record in its own extraction folder, including provider license and attribution fields and a SHA-256 checksum.
 - Download one ZIP that expands into a folder containing the aerial GeoTIFF, JSON source manifest, human-readable source documentation, and a dedicated data-license and attribution notice; reopen or delete completed imagery from local history.
+
+### NOAA aerial imagery and DEMs
+
+- In **Elevation** or **Aerial imagery**, choose **NOAA Digital Coast**, then select a survey that intersects the current rectangle. Changing the rectangle requires choosing a survey again.
+- Discover surveys through NOAA's DAV footprints and public STAC catalogs, including Hawaii NAIP imagery and Hawaii lidar DEMs. A footprint intersection does not guarantee complete raster coverage.
+- Support 8-bit natural-color RGB and declared RGB plus near-infrared imagery. Other imagery types and lidar point clouds are outside this workflow.
+- Preserve native raster windows retrieved with bounded reads under `data/original/`; write AOI mosaics and previews under `data/processed/`. Source windows are geographic subsets of provider files, not full-tile downloads.
+- Limit each extract to 100 million output pixels, 256 intersecting tiles, and 400 million total source-window pixels. DEM searches allow up to 10,000 km²; imagery searches allow up to 2,500 km². Native pixel and tile budgets can restrict the actual area further.
+- Keep NoData gaps and imagery masks. Convert supported, explicitly declared elevation units to meters for the terrain viewer; reject missing or unsupported elevation units. Preserve declared vertical datums and label missing datums explicitly. No vertical datum conversion is performed.
+- Save catalog metadata, original asset URLs, source-window coordinates, licenses, attribution, and processing details with each extract. Use the existing history, preview, ZIP download, and storage controls for NOAA results.
+- NOAA acquisition requires internet access but no OpenAI connection or NOAA account.
+
+### International imagery: LINZ, SWISSIMAGE, and Sentinel-2
+
+- In **Imagery**, choose **LINZ**, **SWISSIMAGE**, or **Sentinel-2**. Place search switches to worldwide coverage. Draw a small rectangle around the study area; country-wide searches and native-resolution pixel counts are bounded.
+- **LINZ (New Zealand):** choose the region containing the rectangle, then a completed RGB aerial survey whose published extent intersects it. Survey extents can contain gaps. LINZ's public static STAC catalog requires an initial tile-metadata scan, which can take several minutes for a large survey. Metadata is cached for 24 hours under `data/cache/imagery-catalogs/`. Clear request cache to refresh sooner. Each region search supports up to 200 collections; a selected survey supports up to 20,000 tile metadata records.
+- **SWISSIMAGE (Switzerland):** choose an acquisition year. Select the finest published EPSG:2056 GeoTIFF variant for each tile. Provider year labels are displayed as years, rather than implying exact January 1 flight dates. Native spacing may vary by tile; the AOI mosaic uses the first selected tile's grid spacing and CRS, with bilinear resampling for other tiles.
+- **Sentinel-2 (broad international land coverage):** choose a date range of at most 366 days, a maximum scene cloud percentage, then an acquisition date. Data comes from the public Microsoft Planetary Computer `sentinel-2-l2a` collection. The initial integration exports the provider's 10 m, 8-bit true-color visual product; it does **not** export analytical surface reflectance or NIR bands. **Apply cloud mask** is enabled by default: the scene-classification layer is sampled with nearest-neighbor resampling and masks classes 0, 1, 3, 8, 9, and 10 (invalid pixels, cloud shadows, and clouds/cirrus). Turn it off to retain cloud/shadow imagery while still masking invalid classes 0 and 1 and source NoData. Snow and water remain eligible. This setting applies to the next extraction; saved imagery keeps its original setting, shown beside its preview and recorded in the source manifest, ZIP, and GeoTIFF tags. Changing the mask does not reset the selected date. Scene cloud percentages and tile footprints do not guarantee clear/full coverage inside the rectangle.
+- All three initially support **natural-color RGB**. Existing NAIP/NOAA band options remain available for those sources. Acquisition requires internet access, but no provider account, API key, or OpenAI connection.
+- Enforce 2,500 km², 100 million output pixels, 400 million source-window pixels (including quality assets), and 256 intersecting source tiles. Paginated catalog searches fail explicitly if the local metadata budget is exceeded; results are never silently truncated.
+- Preserve native source windows and quality windows under `data/original/naip/<id>/sources/`; these are subsets of provider tiles, with decoded samples stored losslessly. AOI mosaics, internal validity masks, bounded RGBA previews, and source documentation live under `data/processed/naip/<id>/`. The shared history/storage/API paths retain their legacy `naip` names for compatibility.
+- Download a ZIP with the GeoTIFF, source evidence, and attribution/license notice. Records retain unsigned asset URLs, source windows and checksums, acquisition metadata, actual CRS/units/NoData, quality-mask processing, and provider license declarations. swisstopo and Sentinel catalogs may use a `proprietary` label; the accompanying linked provider terms are retained, rather than replacing that declaration with an invented SPDX license.
+- Public source documentation: [LINZ imagery archive](https://github.com/linz/imagery), [SWISSIMAGE](https://www.swisstopo.admin.ch/en/orthoimage-swissimage-10), [swisstopo use terms](https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices), [Planetary Computer](https://planetarycomputer.microsoft.com/docs/).
 
 ### OpenStreetMap features
 
@@ -88,6 +157,8 @@ This project includes `frontend/.npmrc` for drives that do not support symbolic 
 ## Run
 
 Double-click `start.bat`. It starts the one backend and one browser UI, then opens <http://127.0.0.1:5173>. Double-click `stop.bat` when finished.
+
+The development UI reads the launcher's `.ges-backend-port` record and reconnects when that port changes. Startup checks the API through the browser-facing URL, including extraction settings, so an unrelated service on port 8000 cannot be mistaken for a working Studio connection. The frontend stays on port 5173 and fails explicitly if that port cannot be used.
 
 PowerShell users can run:
 
@@ -135,7 +206,7 @@ Environment variables:
 - `NAIP_STAC_SEARCH_URL` (optional STAC search endpoint; defaults to the Microsoft Planetary Computer `naip` collection)
 - `NAIP_STAC_COLLECTION_URL` (collection metadata endpoint paired with the configured STAC search endpoint; required for license provenance)
 - `NAIP_SIGN_URL` (optional asset-signing endpoint paired with the configured STAC catalog)
-- `NAIP_MAX_OUTPUT_PIXELS` (default `250000000`; bounds native-resolution output size)
+- `NAIP_MAX_OUTPUT_PIXELS` (default `500000000`; bounds native-resolution output size)
 - `GES_BACKEND_PORT` (optional backend port; otherwise the launcher selects an available port from 8000 through 8020)
 - `GES_LEGACY_DATA_DIRS` (optional semicolon-separated former application data folders)
 - `VITE_OSM_TILE_URL` (optional custom tile template)
@@ -157,11 +228,21 @@ throttling, and publication lag are controlled by the configured catalog
 provider. The application records asset-, item-, and collection-level license
 metadata and refuses extraction when terms are missing, when asset and item
 declarations conflict, or when a legacy non-SPDX asset/item value such as
-`proprietary` has no same-record license link. Raw catalog values
-remain visible; linked terms are identified separately from legacy STAC syntax,
-and actual conflicts must be verified before redistribution. “Latest” means the
-newest item published in that catalog, not imagery that has been acquired but
-not yet indexed.
+`proprietary` has no same-record license link. “Latest” means the newest
+usable acquisition published in that catalog. Both `proj:epsg` and EPSG
+identifiers in `proj:code` are supported.
+
+The default Microsoft Planetary Computer NAIP collection declares
+`proprietary` without linked terms. For this specific record the app uses
+[USDA](https://www.fpacbc.usda.gov/geospatial-services/customer-services) and
+[USGS](https://www.usgs.gov/national-map-supporting-themes) public-domain
+guidance for USDA NAIP imagery in the contiguous United States and DC.
+Every selected tile must match the official collection, state, acquisition
+year and Microsoft storage path. The USDA Farm Service Agency must be the
+producer and licensor. Older tiles may inherit this from the collection.
+Custom endpoints, other regions and separate tile or asset terms are
+ineligible for this fallback. The GeoTIFF and ZIP record the original
+Microsoft declaration, USDA credit and agency guidance separately.
 
 The public Nominatim implementation is user-triggered, cached, rate-limited to at most one request per second, and provider-switchable without a code change. The map keeps visible provider attribution. Every OSM data export includes a separate attribution notice. The top-bar **Legal notices** link serves the notices bundled with this release.
 
@@ -171,8 +252,12 @@ The application source directory is named `Geospatial Extraction Studio`. Publis
 
 ## Deliberate limits
 
-- Elevation and manually drawn OSM rectangles enforce a 2,500 km² maximum. Named OSM place boundaries can be up to 10,000 km².
-- NAIP availability searches are limited to 500 km², and extraction is additionally limited by estimated native-resolution pixels; the default is 250,000,000 pixels.
+- USGS elevation allows selections up to 6,400 km² and 64 million pixels. Each export remains within the USGS service's 8,000 × 8,000 image limit. Long, narrow selections may use coarser spacing to fit that limit; preview detail remains independent of the source grid.
+- NOAA DEM selections allow up to 10,000 km². NOAA imagery and NAIP availability searches allow up to 2,500 km². NOAA outputs are capped at 100 million pixels; NAIP outputs default to 500 million pixels. Pixel budgets apply at the source raster spacing, so a high-resolution survey can reach the pixel cap well before the area cap.
+- Manually drawn OSM rectangles retain a 2,500 km² maximum. Named OSM place boundaries retain a 10,000 km² maximum. Larger bulk OSM work needs a regional data extract or an appropriately provisioned provider; the public query limits are not raised.
+- The UI loads its extraction budgets from `/api/limits`; validation and provider adapters share the same backend limits. Raster jobs run one at a time, with bounded reads and free-disk checks. The viewer remains limited to 128 × 128 cells.
+- USGS 429 responses and 503 responses with `Retry-After` stop the job without immediate retries or fallback requests. NOAA spatial-index rate-limit responses also stop acquisition rather than falling back to another download. NAIP asset authorization uses at most four concurrent requests; an incomplete catalog search fails explicitly rather than producing a partial selection.
+- These are local processing budgets, not permission to exceed provider quotas or dataset reuse terms. The published [USGS export limits](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer) and [Overpass usage guidance](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html) still apply. Dataset license declarations, attribution, CRS, NoData, and vertical metadata continue to accompany outputs.
 - “Latest complete” uses one acquisition year covering at least 99.5% of the rectangle. “Newest per tile” can mix acquisition dates and show seams.
 - Elevation place search and extraction are U.S.-focused because USGS 3DEP seamless is the only elevation source.
 - Public Overpass queries can time out for dense or relation-heavy selections; narrow the area or tag value when this occurs.
@@ -180,7 +265,44 @@ The application source directory is named `Geospatial Extraction Studio`. Publis
 - In-memory job progress resets on restart; completed elevation, NAIP, and OSM history persists in SQLite.
 - Raw LAS/LAZ/COPC point-cloud viewing, user-supplied LiDAR import, polygon clipping, general vertical-datum transformation, and multi-user deployment remain future work. Geospatial Extraction Studio currently consumes the USGS 3DEP seamless DEM rather than storing full raw point clouds.
 
-See `THIRD_PARTY_NOTICES.md` for dependency licenses, data attribution, and public-service policies.
+### Reuse and attribution
+
+Review the source credit and terms displayed with your selection. For NOAA
+and LINZ the initial check covers the survey. The app verifies individual
+tiles before reading pixels. Missing or conflicting terms keep unverified
+data out of new exports. The checks apply to queued jobs as well. A
+successful check covers known catalog fields. Read the survey metadata for
+additional restrictions, especially before redistributing data.
+
+Studio recognizes NOAA surveys declaring NLPL, LINZ imagery under CC BY
+4.0 with a named licensor, official SWISSIMAGE DOP10 and ESA Sentinel-2
+L2A products with matching provider evidence. It preserves the raw catalog
+values and records supporting terms separately. Keep the ZIP notice and
+source evidence with your results. Existing saved data retains its original
+records. Check older exports independently before sharing.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for provider terms,
+credits, dependency licenses and service policies.
+
+## Saved data credits
+
+Open **Library → License records** to check saved terrain and imagery for
+credits, terms and review dates, and OSM archives for attribution notices.
+The offline check flags raster records after 90 days or when their review
+date differs from the bundled provider review. Rechecking leaves originals
+and historical evidence unchanged. Confirm reuse rights before sharing.
+
+For previously reviewed legacy datasets, the checker verifies a separate
+`REUSE_REVIEW.json` in the processed dataset folder against the raster
+checksum, original source metadata and current provider policy. The Library
+labels these reviews as completed after download. ZIP exports include the
+supplemental review separately in their provenance and license notice.
+Missing or mismatched records require a new review.
+
+Clipped packages identify the boundary separately from the raster. For an
+uploaded GeoJSON, enter the credit supplied by its creator. Older boundaries
+without a recorded source remain unknown. Active terrain overlays display
+their credits even when the layer controls are closed.
 
 ## License and source releases
 
@@ -288,7 +410,7 @@ Installed program files live under `%LOCALAPPDATA%\Programs\Geospatial Extractio
 On Windows, create the filtered source archive with:
 
 ```powershell
-.\package-source.ps1 -Destination ..\Geospatial-Extraction-Studio-source-0.4.6.zip
+.\package-source.ps1 -Destination ..\Geospatial-Extraction-Studio-source-0.5.0.zip
 ```
 
 The script refuses to overwrite an existing archive, verifies every native

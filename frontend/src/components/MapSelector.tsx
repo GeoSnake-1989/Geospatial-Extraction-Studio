@@ -223,8 +223,10 @@ export function MapSelector({
     container.addEventListener('pointercancel', onPointerCancel)
     window.addEventListener('keydown', onKeyDown)
 
-    window.setTimeout(() => map.invalidateSize(), 0)
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
+    observer.observe(container)
     return () => {
+      observer.disconnect()
       container.removeEventListener('pointerdown', onPointerDown)
       container.removeEventListener('pointermove', onPointerMove)
       container.removeEventListener('pointerup', onPointerUp)

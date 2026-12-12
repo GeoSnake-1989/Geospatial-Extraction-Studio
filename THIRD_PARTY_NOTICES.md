@@ -204,23 +204,17 @@ can have different status. Credit the USDA Farm Service Agency and retain each
 export's generated source manifest, including collection, item, provider,
 asset, license-link, and source-record metadata.
 
-The configured STAC catalog's metadata controls the application's license
-record. Asset-level declarations take precedence over item-level declarations
-only when both do not conflict; item declarations otherwise take precedence
-over collection-level declarations. The STAC specification uses `other`
-for non-SPDX terms and deprecates the older `proprietary` and `various` values;
-when one of those values appears with a license link, the linked terms describe
-the license. The application preserves raw declarations and links and refuses
-extraction when asset/item declarations conflict or a legacy non-SPDX
-asset/item value lacks a same-record license link.
+Provider terms reviewed 2026-12-12. The Microsoft Planetary Computer NAIP
+collection declares `proprietary` without a linked license. The application
+preserves this declaration. Its separate public-domain basis covers USDA
+NAIP imagery in the contiguous United States and DC only. It verifies the
+official endpoints, USDA producer and licensor, collection, state, year,
+item and asset paths. A separate tile license or license link disqualifies
+that fallback. An unreviewed link alone cannot authorize extraction.
 
-As reviewed for this release, the Planetary Computer NAIP collection uses the
-deprecated STAC value `license: proprietary` together with a license link titled
-"Public Domain." This is legacy catalog syntax, not by itself a claim that NAIP
-is closed data. The linked USDA policy says most FSA website information is
-public domain, and the USDA Ag Data Commons NAIP record identifies the dataset
-as U.S. Public Domain. Retain the source records and verify item- or asset-level
-exceptions before redistribution.
+- USDA public-domain guidance: https://www.fpacbc.usda.gov/geospatial-services/customer-services
+- USGS coverage and public-domain guidance: https://www.usgs.gov/national-map-supporting-themes
+- Hosted service terms: https://planetarycomputer.microsoft.com/terms
 
 Geospatial Extraction Studio discovers and reads NAIP assets through the
 Microsoft Planetary Computer STAC and data-access APIs. Microsoft hosts a copy
@@ -238,6 +232,53 @@ means the newest acquisition published in the configured STAC catalog.
 Geospatial Extraction Studio's Apache License 2.0 does not apply to downloaded
 NAIP imagery, catalog metadata, hosted services, or third-party marks.
 
+## NOAA Digital Coast imagery and elevation
+
+NOAA hosts data from multiple producers. Studio currently recognizes the
+No Limit Public License (NLPL) when declared by the survey and consistent
+with the selected tiles. Keep the named survey providers, source metadata
+and use constraints with the data. Review the specific survey record before
+redistribution, including applicable cautions on accuracy and suitability.
+
+- Catalog: https://coast.noaa.gov/digitalcoast/data/
+- NLPL text: https://spdx.org/licenses/NLPL.html
+
+## LINZ aerial imagery
+
+The New Zealand survey licensor can be a local council or another rights
+holder. For CC-BY-4.0 imagery, retain the named licensor and LINZ Data
+Service credit, link the license and original survey, and describe changes
+such as clipping, reprojection and mosaicking. The exported credit uses
+the survey's own licensor field.
+
+- LINZ attribution guidance: https://www.linz.govt.nz/products-services/data/licensing-and-using-data/attributing-elevation-or-aerial-imagery-data
+- Creative Commons Attribution 4.0: https://creativecommons.org/licenses/by/4.0/
+
+## swisstopo SWISSIMAGE
+
+The Swiss federal free-geodata terms cover the official SWISSIMAGE DOP10
+collection. Its catalog label is `proprietary`. Include “Federal Office of
+Topography swisstopo” as the source for publications and distribution.
+The application records the official terms separately from the catalog.
+
+- Terms: https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices
+- Collection: https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.swissimage-dop10
+
+## Copernicus Sentinel-2
+
+For the official ESA-licensed Sentinel-2 L2A collection, Studio retains the
+catalog declaration and applicable links. When the ESA link is absent,
+Studio requires matching satellite, date, product, tile and source paths
+for both RGB and scene classification. The separate Copernicus terms
+cover the data. Credit modified imagery with “Contains modified Copernicus
+Sentinel data” followed by the acquisition year. Do not imply endorsement.
+Planetary Computer access and token terms also apply. Never distribute
+access tokens with the product.
+
+- Copernicus terms: https://dataspace.copernicus.eu/terms-and-conditions
+- Attribution: https://documentation.dataspace.copernicus.eu/FAQ.html
+- Collection: https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-2-l2a
+
 ## Elevation data
 
 USGS-authored 3D Elevation Program (3DEP) products are generally public-domain
@@ -248,6 +289,7 @@ attribution in each dataset record.
 
 - Credit: U.S. Geological Survey, The National Map, 3D Elevation Program.
 - Program and data-use information: https://www.usgs.gov/3d-elevation-program
+- National Map terms: https://www.usgs.gov/faqs/what-are-terms-uselicensing-map-services-and-data-national-map
 
 The names USDA, NAIP, Microsoft Planetary Computer, USGS, The National Map, 3DEP, OpenStreetMap, and the names of the
 software projects above are used descriptively and do not imply endorsement.

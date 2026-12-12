@@ -1,5 +1,5 @@
 param(
-    [string]$Destination = (Join-Path $PSScriptRoot '..\Geospatial-Extraction-Studio-source-0.4.6.zip'),
+    [string]$Destination = (Join-Path $PSScriptRoot '..\Geospatial-Extraction-Studio-source-0.5.0.zip'),
     [string]$GitHubDestination
 )
 
@@ -24,9 +24,9 @@ $releaseTags = @(& git -C $projectRoot tag --points-at $sourceRevision)
 if ($LASTEXITCODE -ne 0) {
     throw 'Could not inspect release tags for the source revision.'
 }
-$releaseTag = ($releaseTags | Where-Object { $_ -eq 'v0.4.6' } | Select-Object -First 1)
+$releaseTag = ($releaseTags | Where-Object { $_ -eq 'v0.5.0' } | Select-Object -First 1)
 if (-not $releaseTag) {
-    throw 'Refusing to package source because the revision is not tagged v0.4.6.'
+    throw 'Refusing to package source because the revision is not tagged v0.5.0.'
 }
 
 if ([IO.Path]::GetExtension($destinationPath) -ne '.zip') {
@@ -75,6 +75,7 @@ try {
         Copy-Item -LiteralPath $file.FullName -Destination $target
     }
 
+    & (Join-Path $projectRoot 'packaging\check-provider-notices.ps1') -ProjectRoot $projectRoot -Copies @($stagingProject)
     $revisionRecord = @(
         'Geospatial Extraction Studio source release'
         "Commit: $sourceRevision"
@@ -100,6 +101,9 @@ try {
         'packaging\README.md',
         'packaging\build-installer.ps1',
         'packaging\build-portable.ps1',
+        'packaging\check-provider-notices.ps1',
+        'packaging\check_installer_payload.py',
+        'backend\app\providers\reuse.py',
         'packaging\prepare-runtime.ps1',
         'packaging\audit_frozen_binary.py',
         'packaging\runtime-components.json',

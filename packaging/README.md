@@ -1,5 +1,21 @@
 # Windows binary installer
 
+## Provider notices
+
+After NSIS compilation, `check_installer_payload.py` checks that the installer
+contains the content of each staged file by SHA-256 before checksums are
+issued. This check covers file contents only. Verify destination paths and
+installed behavior separately. Engineering builds remain local and require
+the full release checks before distribution.
+
+Run `.\packaging\check-provider-notices.ps1` from the project root for the
+offline documentation check. After building the frontend, add
+`-Copies frontend\dist` to compare all five legal files by SHA-256.
+The source, installer and portable build scripts check their staged copies
+automatically. Update the review date in the notices and the provider policy
+together after reviewing changed terms. The check verifies the recorded
+text and copies. It cannot detect new external terms.
+
 The supported design is a PyInstaller **onedir** application wrapped by an NSIS per-user installer. The application serves `frontend/dist` from FastAPI, so installed systems do not need Python, Node.js, Vite, or an OpenAI connection.
 
 The same audited onedir application can be distributed without NSIS as an extract-and-run portable ZIP:
@@ -28,11 +44,11 @@ The release build performs these gates in order:
    embedded pure-Python module, plus PyInstaller bootloader/archive validation;
 8. frozen-app health/UI smoke test;
 9. fail-closed NSIS 3.12 executable/license/compressor verification;
-10. a second clean-tree and exact `v0.4.6` tag check immediately before publication;
+10. a second clean-tree and exact `v0.5.0` tag check immediately before publication;
 11. NSIS installer, SHA-256 checksum, matching tagged source archive, and
     source-bound installer provenance generation.
 
-A normal build refuses to create `release/Geospatial-Extraction-Studio-Setup-0.4.6.exe` while any matched native component has a status other than `approved` in `native-components.json`. NSIS output is accepted only from the hash-pinned 3.12 `makensis.exe` using the
+A normal build refuses to create `release/Geospatial-Extraction-Studio-Setup-0.5.0.exe` while any matched native component has a status other than `approved` in `native-components.json`. NSIS output is accepted only from the hash-pinned 3.12 `makensis.exe` using the
 zlib compressor; the adjacent `.provenance.json` records the compiler and final
 installer digests, exact source revision and tag, and matching source-archive
 digest. A publication build refuses a dirty tree or a revision without the

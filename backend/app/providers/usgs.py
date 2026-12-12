@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..job_control import checkpoint
 
 import asyncio
 from math import ceil, cos, radians, sqrt
@@ -8,6 +9,7 @@ from typing import Final
 import httpx
 
 from ..models import BoundingBox
+from ..limits import USGS_MAX_EXPORT_DIMENSION, USGS_MAX_EXPORT_PIXELS, ensure_disk_space
 from .base import DownloadedAsset
 
 
@@ -15,9 +17,13 @@ class ProviderError(RuntimeError):
     pass
 
 
+class ProviderRateLimitError(ProviderError):
+    pass
+
+
 TARGET_GROUND_SPACING_METERS: Final = 10.0
-MAX_EXPORT_DIMENSION: Final = 8_000
-MAX_EXPORT_PIXELS: Final = 25_000_000
+MAX_EXPORT_DIMENSION: Final = USGS_MAX_EXPORT_DIMENSION
+MAX_EXPORT_PIXELS: Final = USGS_MAX_EXPORT_PIXELS
 
 
 def source_grid_dimensions(bounds: BoundingBox) -> tuple[int, int]:
@@ -42,7 +48,7 @@ def source_grid_dimensions(bounds: BoundingBox) -> tuple[int, int]:
 class USGS3DEPProvider:
     """Extracts bounded float32 GeoTIFFs from the public USGS 3DEP ImageServer."""
 
-    retryable_statuses: Final = {408, 429, 500, 502, 503, 504}
+    retryable_statuses: Final = {408, 500, 502, 503, 504}
     retry_delays: Final = (0.0, 1.5, 3.0, 6.0)
 
     service_url = (
@@ -66,6 +72,7 @@ class USGS3DEPProvider:
         delays = self.retry_delays[:attempts]
         last_error: Exception | None = None
         for attempt, delay in enumerate(delays):
+            checkpoint()
             if delay:
                 await asyncio.sleep(delay)
             try:
@@ -76,6 +83,11 @@ class USGS3DEPProvider:
                     data=data,
                 )
                 response = await client.send(request, stream=stream)
+                if response.status_code == 429 or (response.status_code == 503 and response.headers.get("Retry-After")):
+                    retry_after = response.headers.get("Retry-After")
+                    await response.aclose()
+                    suffix = f" Retry-After: {retry_after}." if retry_after else " Please try again later."
+                    raise ProviderRateLimitError("USGS has asked this client to wait; extraction stopped." + suffix)
                 if response.status_code not in self.retryable_statuses:
                     response.raise_for_status()
                     return response
@@ -110,6 +122,7 @@ class USGS3DEPProvider:
         try:
             with partial_path.open("wb") as file_handle:
                 async for chunk in response.aiter_bytes():
+                    checkpoint()
                     file_handle.write(chunk)
             if partial_path.stat().st_size < 1_024:
                 raise ProviderError("The downloaded elevation file was unexpectedly small")
@@ -121,6 +134,9 @@ class USGS3DEPProvider:
     async def extract(
         self, bounds: BoundingBox, output_path: Path, width: int, height: int
     ) -> DownloadedAsset:
+        if min(width, height) < 2 or max(width, height) > MAX_EXPORT_DIMENSION or width * height > MAX_EXPORT_PIXELS:
+            raise ProviderError("Requested grid exceeds USGS's 8,000 × 8,000 export limit")
+        ensure_disk_space(output_path, width * height * 4 * 2)
         params = {
             "bbox": bounds.as_arcgis_bbox(),
             "bboxSR": "4326",
@@ -135,7 +151,7 @@ class USGS3DEPProvider:
         }
         timeout = httpx.Timeout(150.0, connect=20.0)
         headers = {
-            "User-Agent": "GeospatialExtractionStudio/0.3 (local terrain and OSM extractor)"
+            "User-Agent": "GeospatialExtractionStudio/0.5.0 (local terrain and OSM extractor)"
         }
 
         export_url = f"{self.service_url}/exportImage"
@@ -153,6 +169,7 @@ class USGS3DEPProvider:
                 response: httpx.Response | None = None
                 last_error: Exception | None = None
                 for attempt, delay in enumerate(self.retry_delays):
+                    checkpoint()
                     if delay:
                         await asyncio.sleep(delay)
                     try:
@@ -165,6 +182,8 @@ class USGS3DEPProvider:
                                 client, export_url, params=params, attempts=1
                             )
                         break
+                    except ProviderRateLimitError:
+                        raise
                     except ProviderError as exc:
                         last_error = exc
                 if response is None:
@@ -180,6 +199,8 @@ class USGS3DEPProvider:
                     raise ProviderError("USGS did not return a GeoTIFF download URL")
                 download = await self._request_with_retry(client, href, stream=True)
                 await self._download_response(download, output_path)
+            except ProviderRateLimitError:
+                raise
             except (ProviderError, ValueError, httpx.DecodingError) as json_error:
                 # ArcGIS can return a gateway error while preparing the JSON wrapper.
                 # Requesting the image body directly is a supported secondary path.
@@ -212,13 +233,14 @@ class USGS3DEPProvider:
                 "source_id": "usgs_seamless",
                 "service": self.service_url,
                 "license": "U.S. Geological Survey data; public domain unless otherwise noted",
-                "attribution": "USGS National Map 3D Elevation Program (3DEP)",
+                "attribution": "Data available from U.S. Geological Survey, National Geospatial Program. The National Map, 3DEP.",
+                "terms_url": "https://www.usgs.gov/faqs/what-are-terms-uselicensing-map-services-and-data-national-map",
                 "horizontal_crs_request": "EPSG:4326",
                 "vertical_units": "meters (service elevation pixels)",
                 "vertical_datum": "Source-dependent; not declared globally by the service",
                 "requested_ground_spacing": "Approximately 10 meters, subject to export size caps",
                 "requested_grid": f"{width} x {height} cells",
-                "redistribution": "Allowed for USGS public-domain data; retain source attribution",
+                "redistribution": "USGS requests credit for National Map data. Check product-specific exceptions.",
                 "retrieval_method": retrieval_method,
             },
         )

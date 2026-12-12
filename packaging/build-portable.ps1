@@ -8,7 +8,7 @@ $buildRoot = Join-Path $projectRoot 'build'
 $binaryApp = Join-Path $buildRoot 'binary\GeospatialExtractionStudio'
 $portableBuildRoot = Join-Path $buildRoot 'p'
 $releaseRoot = Join-Path $projectRoot 'release'
-$version = '0.4.6'
+$version = '0.5.0'
 $expectedTag = "v$version"
 $archiveName = "Geospatial-Extraction-Studio-Portable-$version.zip"
 $archivePath = Join-Path $releaseRoot $archiveName
@@ -134,6 +134,11 @@ $verificationRoot = Join-Path $portableBuildRoot 'v'
 Expand-VerifiedZipArchive -ArchivePath $archivePath -DestinationPath $verificationRoot
 $verifiedApp = Join-Path $verificationRoot "Geospatial-Extraction-Studio-Portable-$version"
 $verifiedExecutable = Join-Path $verifiedApp 'GeospatialExtractionStudio.exe'
+& (Join-Path $PSScriptRoot 'check-provider-notices.ps1') -ProjectRoot $projectRoot -Copies @(
+    (Join-Path $verifiedApp '_internal'),
+    (Join-Path $verifiedApp '_internal\licenses'),
+    (Join-Path $verifiedApp '_internal\frontend\dist')
+)
 if (-not (Test-Path -LiteralPath $verifiedExecutable -PathType Leaf)) {
     throw 'Portable archive verification failed: launcher is missing after extraction.'
 }

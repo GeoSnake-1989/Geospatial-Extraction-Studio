@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 import rasterio
+from pyproj import CRS
 from rasterio.enums import Resampling
 
 
@@ -27,6 +28,7 @@ def build_preview(source_path: Path, processed_path: Path, max_size: int = 128) 
             masked=True,
             resampling=Resampling.bilinear,
         ).astype("float32")
+        values = np.ma.masked_invalid(values)
         valid = values.compressed()
         if valid.size == 0:
             raise ValueError("The selected area contains no valid elevation cells")
@@ -59,11 +61,23 @@ def build_preview(source_path: Path, processed_path: Path, max_size: int = 128) 
         bounds = source.bounds
         crs = source.crs.to_string() if source.crs else "Not declared"
         horizontal_units = "Not declared"
+        dimensions = None
         if source.crs:
-            try:
-                horizontal_units = source.crs.linear_units or "degrees"
-            except Exception:
-                horizontal_units = "degrees" if source.crs.is_geographic else "Not declared"
+            horizontal = CRS.from_wkt(source.crs.to_wkt())
+            if horizontal.is_compound:
+                horizontal = horizontal.sub_crs_list[0]
+            if horizontal.axis_info:
+                horizontal_units = horizontal.axis_info[0].unit_name or horizontal_units
+            if horizontal.is_geographic and horizontal_units in ("degree", "degrees"):
+                geod = horizontal.get_geod()
+                x, y = (bounds.left + bounds.right) / 2, (bounds.bottom + bounds.top) / 2
+                dimensions = [geod.inv(bounds.left, y, bounds.right, y)[2],
+                              geod.inv(x, bounds.bottom, x, bounds.top)[2]]
+            elif horizontal.is_projected and len(horizontal.axis_info) >= 2:
+                dimensions = [source.res[i] * size * horizontal.axis_info[i].unit_conversion_factor
+                              for i, size in enumerate((source.width, source.height))]
+            if dimensions and not all(np.isfinite(v) and v > 0 for v in dimensions):
+                dimensions = None
 
     return {
         "grid": {
@@ -82,12 +96,13 @@ def build_preview(source_path: Path, processed_path: Path, max_size: int = 128) 
         "spatial": {
             "crs": crs,
             "horizontal_units": horizontal_units,
+            "dimensions_m": dimensions,
             "bounds": [bounds.left, bounds.bottom, bounds.right, bounds.top],
             "source_width": source.width,
             "source_height": source.height,
             "preview_width": width,
             "preview_height": height,
-            "nodata": source.nodata,
+            "nodata": "NaN" if source.nodata is not None and np.isnan(source.nodata) else source.nodata,
             "vertical_units": _first_tag(tags, ("vertical_units", "z_unit", "unit")) or "Not declared in GeoTIFF",
             "vertical_datum": _first_tag(tags, ("vertical_datum", "vdatum", "vertical_crs")) or "Not declared in GeoTIFF",
         },

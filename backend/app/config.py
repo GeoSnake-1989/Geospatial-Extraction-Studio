@@ -54,7 +54,7 @@ LEGACY_DATA_ROOTS = tuple(
 OSM_CACHE_DIR = Path(os.getenv("OSM_EXTRACTOR_CACHE_DIR", CACHE_DIR / "osmnx"))
 OSM_USER_AGENT = os.getenv(
     "OSM_EXTRACTOR_USER_AGENT",
-    "GeospatialExtractionStudio/0.4.6 (local terrain, NAIP, and OSM extractor)",
+    "GeospatialExtractionStudio/0.5.0 (local terrain, NAIP, and OSM extractor)",
 )
 OSM_OVERPASS_URLS = tuple(
     endpoint.strip()
@@ -69,22 +69,18 @@ NOMINATIM_SEARCH_URL = os.getenv(
 )
 NOMINATIM_USER_AGENT = os.getenv(
     "NOMINATIM_USER_AGENT",
-    "GeospatialExtractionStudio/0.4.6 (local terrain, NAIP, and OSM extractor)",
+    "GeospatialExtractionStudio/0.5.0 (local terrain, NAIP, and OSM extractor)",
 )
 NOMINATIM_MIN_INTERVAL_SECONDS = float(
     os.getenv("NOMINATIM_MIN_INTERVAL_SECONDS", "1.0")
 )
-NAIP_STAC_SEARCH_URL = os.getenv(
-    "NAIP_STAC_SEARCH_URL", "https://planetarycomputer.microsoft.com/api/stac/v1/search"
-)
-NAIP_STAC_COLLECTION_URL = os.getenv(
-    "NAIP_STAC_COLLECTION_URL",
-    "https://planetarycomputer.microsoft.com/api/stac/v1/collections/naip",
-)
-NAIP_SIGN_URL = os.getenv(
-    "NAIP_SIGN_URL", "https://planetarycomputer.microsoft.com/api/sas/v1/sign"
-)
-NAIP_MAX_OUTPUT_PIXELS = int(os.getenv("NAIP_MAX_OUTPUT_PIXELS", "250000000"))
+MPC_NAIP_SEARCH = "https://planetarycomputer.microsoft.com/api/stac/v1/search"
+MPC_NAIP_COLLECTION = "https://planetarycomputer.microsoft.com/api/stac/v1/collections/naip"
+MPC_NAIP_SIGN = "https://planetarycomputer.microsoft.com/api/sas/v1/sign"
+NAIP_STAC_SEARCH_URL = os.getenv("NAIP_STAC_SEARCH_URL", MPC_NAIP_SEARCH)
+NAIP_STAC_COLLECTION_URL = os.getenv("NAIP_STAC_COLLECTION_URL", MPC_NAIP_COLLECTION)
+NAIP_SIGN_URL = os.getenv("NAIP_SIGN_URL", MPC_NAIP_SIGN)
+NAIP_MAX_OUTPUT_PIXELS = int(os.getenv("NAIP_MAX_OUTPUT_PIXELS", "500000000"))
 
 
 def ensure_data_directories() -> None:

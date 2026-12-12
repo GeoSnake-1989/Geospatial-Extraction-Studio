@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .job_control import checkpoint
 
 import json
 import logging
@@ -10,11 +11,13 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import geopandas as gpd
 import osmnx as ox
+import pandas as pd
 import pyogrio
 import requests
 from pyproj import Geod
-from shapely.geometry import MultiPolygon, Polygon, shape
+from shapely.geometry import LineString, MultiPolygon, Polygon, shape
 
 from .config import OSM_CACHE_DIR, OSM_OVERPASS_URLS, OSM_USER_AGENT
 from .models import BoundingBox
@@ -31,6 +34,14 @@ MAX_OSM_BOUNDARY_AREA_KM2 = 10_000
 MAX_MAP_PREVIEW_FEATURES = 2_000
 GEODATABASE_RESERVED_FIELD_NAMES = {"objectid"}
 GEODATABASE_MAX_FIELD_NAME_LENGTH = 64
+SUPPORTED_EXPORT_GEOMETRY_TYPES = {
+    "Point",
+    "MultiPoint",
+    "LineString",
+    "MultiLineString",
+    "Polygon",
+    "MultiPolygon",
+}
 OSM_OUTPUT_FORMATS: dict[str, dict[str, Any]] = {
     "openfilegdb": {
         "driver": "OpenFileGDB",
@@ -121,6 +132,44 @@ def _rename_reserved_fields(gdf):
             rename_map[column] = new_name
         used_names.add(new_name.lower())
     return gdf.rename(columns=rename_map) if rename_map else gdf
+
+
+def _normalize_export_geometries(gdf):
+    """Expand collections into geometry types supported by OGR GIS datasets."""
+    geometry_column = gdf.geometry.name
+    normalized = gdf.copy()
+
+    # OSM relations, especially landuse and leisure relations, can be returned
+    # as nested GeometryCollections. OpenFileGDB cannot store that geometry
+    # type, so preserve the source attributes while expanding each component
+    # into the point, line, and polygon layers written below.
+    while normalized.geometry.geom_type.eq("GeometryCollection").any():
+        collection_mask = normalized.geometry.geom_type.eq("GeometryCollection")
+        collection_parts = normalized.loc[collection_mask].explode(index_parts=False)
+        normalized = gpd.GeoDataFrame(
+            pd.concat([normalized.loc[~collection_mask], collection_parts]),
+            geometry=geometry_column,
+            crs=gdf.crs,
+        )
+
+    linear_ring_mask = normalized.geometry.geom_type.eq("LinearRing")
+    if linear_ring_mask.any():
+        normalized.loc[linear_ring_mask, geometry_column] = normalized.loc[
+            linear_ring_mask, geometry_column
+        ].map(lambda geometry: LineString(geometry.coords))
+    normalized = normalized.loc[
+        normalized.geometry.notna() & ~normalized.geometry.is_empty
+    ].copy()
+
+    unsupported = sorted(
+        set(normalized.geometry.geom_type.dropna()) - SUPPORTED_EXPORT_GEOMETRY_TYPES
+    )
+    if unsupported:
+        raise OSMExtractionError(
+            "The query returned geometry types that cannot be written to a GIS dataset: "
+            + ", ".join(unsupported)
+        )
+    return normalized
 
 
 def _call_with_cache_recovery(operation, *args):
@@ -447,6 +496,7 @@ def extract_osm_features(
     try:
         with _OSMNX_LOCK:
             gdf = _download_features(bounds, tags, boundary_geometry)
+        checkpoint(55, "Writing feature classes and attribution")
         if gdf.empty:
             raise OSMExtractionError(
                 f"No features were found for {feature_type}{'=' + subtype if subtype else ''} in the selected area."
@@ -456,6 +506,11 @@ def extract_osm_features(
             display_name = str(format_config["display_name"])
             raise OSMExtractionError(f"This GDAL installation cannot write {display_name} datasets.")
 
+        gdf = _normalize_export_geometries(gdf)
+        if gdf.empty:
+            raise OSMExtractionError(
+                "The query returned no non-empty point, line, or polygon geometries to export."
+            )
         gdf = _rename_reserved_fields(gdf)
         geometry_column = gdf.geometry.name
         for column in gdf.columns:
@@ -522,7 +577,9 @@ def extract_osm_features(
             selection_kind,
             int(len(gdf)),
         )
+        checkpoint(85, "Packaging GIS layers and attribution")
         _zip_export(staging_dir, staging_archive)
+        checkpoint(96, "Saving dataset", committing=True)
         _commit_staged_export(staging_dir, final_dir, staging_archive, archive_path)
 
         all_feature_classes = previous_feature_classes + feature_classes

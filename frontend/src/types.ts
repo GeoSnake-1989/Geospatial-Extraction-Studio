@@ -11,6 +11,7 @@ export type GeoJSONBoundary = {
 }
 
 export type PlaceResult = {
+  boundary_source?: 'osm' | 'unknown'
   name: string
   latitude: number
   longitude: number
@@ -37,12 +38,13 @@ export type TerrainPreview = {
   spatial: {
     crs: string
     horizontal_units: string
+    dimensions_m?: [number, number] | null
     bounds: number[]
     source_width: number
     source_height: number
     preview_width: number
     preview_height: number
-    nodata: number | null
+    nodata: number | string | null
     vertical_units: string
     vertical_datum: string
   }
@@ -127,8 +129,34 @@ export type OSMMapPreview = {
 
 export type NAIPSelectionMode = 'latest_complete' | 'latest_per_tile' | 'year'
 export type NAIPBands = 'rgb' | 'rgbnir'
+export type ElevationSource = 'usgs_seamless' | 'noaa'
+export type ImagerySource = 'naip' | 'noaa' | 'linz' | 'swissimage' | 'sentinel2'
+export type InternationalSource = 'linz' | 'swissimage' | 'sentinel2'
+export type ImageryFilters = { linz_region: string; date_start: string; date_end: string; max_cloud_cover: number; cloud_mask: boolean }
+export type ReuseReview = {
+  export_blocked?: string | null
+  source_license_summary?: string
+  attribution?: string
+  license_note?: string
+  terms_urls?: string[]
+  agency_guidance?: Record<string, string>
+}
+export type ImageryAcquisition = ReuseReview & { id: string; title: string; acquisition_start: string | null; acquisition_end: string | null; resolution_m: number | null; coverage_percent: number | null; tile_count?: number; cloud_cover?: number | null }
+export type ImageryAvailability = { source: InternationalSource; provider: string; datasets: ImageryAcquisition[]; max_output_pixels: number; max_tiles: number; note: string }
+export type ImagerySelection = ImageryAcquisition & { selectionKey: string }
+export type RasterExtractionLimit = { max_area_km2: number; max_output_pixels: number; max_dimension?: number; max_tiles?: number }
+export type ExtractionLimits = {
+  elevation: Record<ElevationSource, RasterExtractionLimit>
+  imagery: Record<ImagerySource, RasterExtractionLimit>
+  osm: { max_rectangle_area_km2: number; max_boundary_area_km2: number }
+}
+export type NOAADataset = { id: number; title: string; metadata_url: string | null; collection_url: string }
+export type NOAAAvailability = { datasets: NOAADataset[]; max_output_pixels: number; max_tiles: number; note: string }
+export type NOAASelection = NOAADataset & ReuseReview & { selectionKey: string }
 
-export type NAIPYearAvailability = {
+export type NAIPYearAvailability = ReuseReview & {
+  export_blocked: string | null
+  source_license_summary: string
   year: number
   coverage_percent: number
   fully_covered: boolean
@@ -139,7 +167,8 @@ export type NAIPYearAvailability = {
   estimated_pixels: number
 }
 
-export type NAIPAvailability = {
+export type NAIPAvailability = ReuseReview & {
+  export_blocked: string | null
   provider: string
   catalog: string
   source_license_summary: string
@@ -154,6 +183,10 @@ export type NAIPAvailability = {
 }
 
 export type NAIPImageryResult = {
+  cloud_mask?: boolean | null
+  date_precision?: string
+  source?: ImagerySource
+  noaa_dataset_id?: number
   id: string
   label: string
   provider: string
@@ -177,7 +210,7 @@ export type NAIPImageryResult = {
     height: number
     pixel_count: number
     band_count: number
-    resolution_m: number
+    resolution_m: number | null
     nodata: number | null
   }
   preview: { width: number; height: number }
@@ -204,7 +237,9 @@ export type StorageSummary = {
 
 export type Job<T> = {
   id: string
-  state: 'queued' | 'downloading' | 'processing' | 'completed' | 'failed'
+  state: 'queued' | 'downloading' | 'processing' | 'completed' | 'failed' | 'cancelled'
+  cancel_requested?: boolean
+  committing?: boolean
   progress: number
   message: string
   result?: T

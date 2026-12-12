@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+from unittest.mock import AsyncMock
+
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from app.models import BoundingBox, NAIPSelectionMode
-from app.providers.naip import NAIPItem, NAIPProvider, NAIPProviderError
+from app.config import MPC_NAIP_COLLECTION, MPC_NAIP_SEARCH, MPC_NAIP_SIGN
+from app.data_notices import data_license_notice_markdown
+from app.models import BoundingBox, NAIPBands, NAIPSelectionMode
+from app.providers.naip import AGENCY_GUIDANCE, NAIPItem, NAIPProvider, NAIPProviderError
 
 
 def make_item(
@@ -26,6 +32,130 @@ def make_item(
         bbox=bounds,
         geometry=None,
     )
+
+
+@pytest.fixture
+def mpc():
+    provider = NAIPProvider(MPC_NAIP_SEARCH, MPC_NAIP_COLLECTION, MPC_NAIP_SIGN)
+    usda = {"name": "USDA Farm Service Agency", "roles": ["producer", "licensor"]}
+    provider.collection_metadata = provider.collection_metadata_from_payload({
+        "id": "naip", "license": "proprietary", "providers": [usda],
+        "links": [{"rel": "self", "href": MPC_NAIP_COLLECTION}],
+    })
+    tile = "fl_m_2808260_sw_17_030_20250516"
+    feature = {
+        "id": tile, "collection": "naip", "bbox": [-82.62, 28, -82.60, 28.02],
+        "properties": {
+            "providers": [usda], "naip:state": "fl", "naip:year": "2025",
+            "datetime": "2025-05-16T16:00:00Z", "proj:code": "EPSG:26917", "gsd": 0.3,
+        },
+        "links": [{"rel": "self", "href": f"{MPC_NAIP_COLLECTION}/items/{tile}"}],
+        "assets": {"image": {"href": (
+            "https://naipeuwest.blob.core.windows.net/naip/v002/fl/2025/"
+            "fl_030cm_2025/28082/m_2808260_sw_17_030_20250516.tif"
+        )}},
+    }
+    return provider, feature
+
+
+def test_usda_guidance_supplements_unmodified_collection_and_download_notice(mpc):
+    provider, feature = mpc
+    item = NAIPItem.from_feature(feature)
+    assert item.epsg == 26917 and item.gsd_m == 0.3
+    assert item.stac_providers[0]["name"] == "USDA Farm Service Agency"
+    evidence = provider.validate_selected_item_licenses([item])
+    assert provider.effective_item_license(item) == ("proprietary", "collection", ())
+    assert provider.collection_metadata["license_links"] == []
+    assert "proprietary" in evidence["source_license_summary"]
+    notice = data_license_notice_markdown({**evidence, "attribution": provider.attribution})
+    assert "USDA Farm Service Agency" in notice and "public domain" in notice
+    assert all(url in notice for url in AGENCY_GUIDANCE.values())
+    assert provider.validate_selected_item_licenses([replace(item, stac_providers=())]) == evidence
+    provider.collection_metadata["license_links"] = [{"href": "https://example.test/terms"}]
+    with pytest.raises(NAIPProviderError, match="Unreviewed"):
+        provider.validate_selected_item_licenses([item])
+    provider.collection_metadata.update(license="CC-BY-4.0", license_links=[])
+    assert "agency_guidance" not in provider.validate_selected_item_licenses([item])
+
+
+def test_older_stac_tile_with_quadrangle_folder_and_processing_date(mpc):
+    provider, feature = mpc
+    feature["properties"].pop("proj:code")
+    feature["properties"].pop("providers")
+    feature["properties"]["proj:epsg"] = 26917
+    feature["id"] += "_20260101"
+    feature["links"][0]["href"] += "_20260101"
+    asset = feature["assets"]["image"]
+    asset["href"] = asset["href"].replace("/28082/", "/28082/60/")
+    item = NAIPItem.from_feature(feature)
+    assert provider.validate_selected_item_licenses([item])["agency_guidance"] == AGENCY_GUIDANCE
+    with pytest.raises(NAIPProviderError):
+        provider.validate_selected_item_licenses([replace(item, href=item.href.replace("_sw_", "_nw_"))])
+
+
+@pytest.mark.parametrize("updates", [
+    {"proj:epsg": 26918}, {"proj:code": "ESRI:26917"}, {"gsd": None}, {"gsd": -1},
+])
+def test_rejects_conflicting_or_incomplete_spatial_metadata(mpc, updates):
+    _, feature = mpc
+    feature["properties"].update(updates)
+    with pytest.raises(NAIPProviderError):
+        NAIPItem.from_feature(feature)
+
+
+@pytest.mark.parametrize("field", ["collection_url", "search_url", "sign_url"])
+def test_custom_endpoints_cannot_inherit_usda_guidance(mpc, field):
+    provider, feature = mpc
+    setattr(provider, field, "https://example.test/naip")
+    with pytest.raises(NAIPProviderError):
+        provider.validate_selected_item_licenses([NAIPItem.from_feature(feature)])
+
+
+@pytest.mark.parametrize("changes", [
+    {"id": None}, {"source_url": "https://example.test/naip"}, {"providers": []},
+    {"license": None}, {"license": "other"}, {"license": "unknown"},
+])
+def test_usda_guidance_requires_specific_collection_record(mpc, changes):
+    provider, feature = mpc
+    provider.collection_metadata.update(changes)
+    with pytest.raises(NAIPProviderError):
+        provider.validate_selected_item_licenses([NAIPItem.from_feature(feature)])
+
+
+@pytest.mark.parametrize("changes", [
+    {"state": "hi"}, {"collection_id": None}, {"stac_item_url": None},
+    {"href": "https://example.test/naip/v002/fl/2025/fl_030cm_2025/28082/a.tif"},
+    {"stac_license": "proprietary"}, {"asset_metadata": {"license": "restricted"}},
+    {"stac_license_links": ({"href": "https://example.test/terms"},)},
+    {"asset_license_links": ({"href": "https://example.test/terms"},)},
+    {"stac_providers": ({"name": "Other", "roles": ["licensor"]},)},
+])
+def test_every_tile_must_qualify_for_usda_guidance(mpc, changes):
+    provider, feature = mpc
+    item = NAIPItem.from_feature(feature)
+    with pytest.raises(NAIPProviderError):
+        provider.validate_selected_item_licenses([item, replace(item, **changes)])
+
+
+def test_discovery_checks_each_selection_and_revalidates_before_signing(mpc, tmp_path):
+    provider, feature = mpc
+    bounds = BoundingBox(west=-82.61, south=28.009, east=-82.609, north=28.01)
+    item = NAIPItem.from_feature(feature)
+    restricted = replace(item, year=2023, acquisition_datetime="2023-01-01", stac_license="other")
+    status = provider.summarize(bounds, [item, restricted])
+    assert not status["export_blocked"] and not status["years"][0]["export_blocked"]
+    assert status["years"][1]["export_blocked"]
+    provider.search = AsyncMock(return_value=[replace(item, stac_license="restricted")])
+    provider._sign_items = AsyncMock(return_value=["https://example.test/other.tif"])
+    args = (bounds, NAIPSelectionMode.latest_complete, None, NAIPBands.rgb,
+            tmp_path / "manifest.json", tmp_path / "out.tif", tmp_path / "preview.png")
+    with pytest.raises(NAIPProviderError, match="collection license"):
+        asyncio.run(provider.extract(*args))
+    provider._sign_items.assert_not_awaited()
+    provider.search = AsyncMock(return_value=[item])
+    with pytest.raises(NAIPProviderError, match="Signed NAIP asset"):
+        asyncio.run(provider.extract(*args))
+    assert not list(tmp_path.iterdir())
 
 
 def test_latest_complete_uses_newest_single_year_with_full_coverage():
@@ -195,7 +325,7 @@ def test_selected_item_legacy_license_requires_item_level_link():
         provider.validate_selected_item_licenses([item])
 
 
-def test_selected_item_legacy_license_accepts_item_level_link():
+def test_selected_item_legacy_license_preserves_but_does_not_trust_arbitrary_link():
     provider = NAIPProvider()
     provider.collection_metadata = {
         "license": "proprietary",
@@ -212,7 +342,8 @@ def test_selected_item_legacy_license_accepts_item_level_link():
         }
     )
 
-    provider.validate_selected_item_licenses([item])
+    with pytest.raises(NAIPProviderError, match="Unreviewed"):
+        provider.validate_selected_item_licenses([item])
     assert provider.source_license_summary([item]) == (
         "Source asset/item declarations: proprietary "
         "(linked terms: Item terms: https://example.test/item-terms)"
@@ -236,7 +367,8 @@ def test_asset_license_uses_only_asset_level_linked_terms():
         }
     )
 
-    provider.validate_selected_item_licenses([item])
+    with pytest.raises(NAIPProviderError, match="Unreviewed"):
+        provider.validate_selected_item_licenses([item])
     assert provider.source_license_summary([item]) == (
         "Source asset/item declarations: proprietary "
         "(linked terms: Asset terms: https://example.test/asset-terms)"

@@ -16,7 +16,7 @@ def test_reversed_bounds_are_rejected():
 
 
 def test_oversized_bounds_are_rejected():
-    with pytest.raises(ValidationError, match="2,500"):
+    with pytest.raises(ValidationError, match="6,400"):
         ExtractionRequest(
             bounds={"west": -90, "south": 25, "east": -80, "north": 35},
             label="Too large",

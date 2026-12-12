@@ -96,6 +96,14 @@ def test_release_version_records_match():
     assert main.app.version == release_version
     assert f"{release_version} release." in lockfile_header
     assert f"source-{release_version}.zip" in packager
+    assert f"not tagged v{release_version}" in packager
+    for script in ("build-installer.ps1", "build-portable.ps1"):
+        contents = (PROJECT_ROOT / "packaging" / script).read_text(encoding="utf-8")
+        assert f"$version = '{release_version}'" in contents
+    nsis = (PROJECT_ROOT / "packaging" / "installer.nsi").read_text(encoding="utf-8")
+    assert f'!define APP_VERSION "{release_version}"' in nsis
+    installer_lock = (PROJECT_ROOT / "backend" / "requirements-installer.lock.txt").read_text(encoding="utf-8")
+    assert f"Studio {release_version})" in installer_lock.splitlines()[0]
 
 
 def test_excluded_research_pdfs_are_not_present():
@@ -169,7 +177,6 @@ def test_source_release_excludes_generated_data_and_package_caches():
     assert "SOURCE-REVISION.txt" in packager
     assert "status --porcelain --untracked-files=all" in packager
     assert "ls-files" in packager
-    assert "not tagged v0.4.6" in packager
 
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "Downloaded data and generated datasets" in readme

@@ -12,7 +12,7 @@ $binaryRoot = Join-Path $buildRoot 'binary'
 $binaryApp = Join-Path $binaryRoot 'GeospatialExtractionStudio'
 $smokeData = Join-Path $buildRoot 'smoke-data'
 $releaseRoot = Join-Path $projectRoot 'release'
-$version = '0.4.6'
+$version = '0.5.0'
 $expectedReleaseTag = "v$version"
 
 function Get-GESReleaseSourceState {
@@ -125,6 +125,11 @@ try {
 }
 
 $licenseRoot = Join-Path $installerBuildRoot 'licenses'
+& (Join-Path $PSScriptRoot 'check-provider-notices.ps1') -ProjectRoot $projectRoot -Copies @(
+    (Join-Path $binaryApp '_internal'),
+    (Join-Path $binaryApp '_internal\licenses'),
+    (Join-Path $binaryApp '_internal\frontend\dist')
+)
 & $Python (Join-Path $projectRoot 'packaging\audit_frozen_binary.py') `
     '--application' $binaryApp `
     '--license-bundle' $licenseRoot `
@@ -247,6 +252,11 @@ if (-not $EngineeringBuild) {
 
 & $makensisPath "/DAPP_SOURCE=$binaryApp" "/DOUTPUT_FILE=$output" "/DAPP_VERSION=$version" "/DLICENSE_FILE=$(Join-Path $projectRoot 'LICENSE')" (Join-Path $projectRoot 'packaging\installer.nsi')
 if ($LASTEXITCODE -ne 0) { throw 'NSIS installer build failed.' }
+& $Python (Join-Path $PSScriptRoot 'check_installer_payload.py') $output $binaryApp
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item -LiteralPath $output -Force
+    throw 'Final installer payload differs from the audited staging tree.'
+}
 
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($hashPath, "$hash  $([IO.Path]::GetFileName($output))`r`n", [Text.UTF8Encoding]::new($false))
@@ -304,5 +314,5 @@ if ($applicationSourceProvenance) {
 }
 Write-Output "Created provenance: $provenancePath"
 if ($EngineeringBuild) {
-    Write-Warning 'This engineering installer was built with unresolved native-library review items and was not placed in release/.'
+    Write-Warning 'Engineering builds allow unverified native libraries. Check NATIVE_REVIEW_SUMMARY.md for the actual review status. The installer remains outside release/.'
 }

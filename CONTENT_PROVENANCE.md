@@ -48,7 +48,8 @@ logos with its own branding.
 
 ## Runtime data and third-party components
 
-OpenStreetMap data, USGS data, USDA NAIP data, hosted catalog services, software dependencies, native libraries, names,
+OpenStreetMap, USGS, USDA NAIP, NOAA Digital Coast, LINZ, SWISSIMAGE and
+Copernicus Sentinel-2 data, hosted catalog services, software dependencies, native libraries, names,
 marks, and other third-party material are not licensed under Geospatial Extraction Studio's Apache
 License 2.0. Their controlling terms and required credits are documented in
 `THIRD_PARTY_NOTICES.md`, provider metadata, package license files, and

@@ -82,8 +82,14 @@ if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
     if ($LASTEXITCODE -ne 0) { throw 'Pinned release virtual environment creation failed.' }
 }
 
-$actualBase = (& $venvPython -c 'import sys; print(sys.base_prefix)').Trim()
 $expectedBase = [IO.Path]::GetFullPath((Join-Path $runtimeRoot 'python'))
+$venvHome = Get-Content -LiteralPath (Join-Path $venvRoot 'pyvenv.cfg') | Where-Object { $_ -match '^home = ' } | Select-Object -First 1
+if ($venvHome -ne "home = $expectedBase") {
+    # Refresh launchers when the checkout moves. The component audit still checks installed wheels.
+    & $basePython -m venv --upgrade --without-pip $venvRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not refresh the moved release environment.' }
+}
+$actualBase = ([string](& $venvPython -c 'import sys; print(sys.base_prefix)')).Trim()
 if (-not $actualBase.Equals($expectedBase, [StringComparison]::OrdinalIgnoreCase)) {
     throw ('Release virtual environment uses an unapproved base runtime: {0}' -f $actualBase)
 }

@@ -5,11 +5,62 @@ from zipfile import ZipFile
 import geopandas as gpd
 import pyogrio
 import pytest
-from shapely.geometry import LineString, Point
+from shapely.geometry import GeometryCollection, LineString, Point, Polygon
 from shapely.geometry import shape
 
 from app.models import BoundingBox
 from app.osm import _download_features, build_osm_map_preview, extract_osm_features
+
+
+@pytest.mark.skipif(
+    "w" not in pyogrio.list_drivers().get("OpenFileGDB", ""),
+    reason="OpenFileGDB write support is unavailable",
+)
+def test_osm_export_decomposes_geometry_collections(tmp_path: Path):
+    bounds = BoundingBox(west=-82.6, south=27.9, east=-82.5, north=28.0)
+    park = gpd.GeoDataFrame(
+        {"name": ["Mixed-geometry park"]},
+        geometry=[
+            GeometryCollection(
+                [
+                    Point(-82.55, 27.96),
+                    LineString([(-82.56, 27.95), (-82.54, 27.97)]),
+                    Polygon(
+                        [
+                            (-82.56, 27.95),
+                            (-82.54, 27.95),
+                            (-82.54, 27.97),
+                            (-82.56, 27.95),
+                        ]
+                    ),
+                ]
+            )
+        ],
+        crs="EPSG:4326",
+    )
+
+    with patch("app.osm._download_features", return_value=park):
+        result = extract_osm_features(
+            bounds,
+            "Mixed park",
+            "leisure",
+            None,
+            tmp_path,
+            "mixed123",
+        )
+
+    geodatabase = Path(result["files"]["geodatabase"])
+    layers = {str(layer[0]) for layer in pyogrio.list_layers(geodatabase)}
+    assert layers == {
+        "main_leisure_linestring",
+        "main_leisure_point",
+        "main_leisure_polygon",
+    }
+    assert result["feature_count"] == 3
+    assert result["last_extraction_count"] == 3
+    for layer in layers:
+        exported = pyogrio.read_dataframe(geodatabase, layer=layer)
+        assert exported["name"].tolist() == ["Mixed-geometry park"]
 
 
 @pytest.mark.skipif(

@@ -122,6 +122,10 @@ h1 { margin: 13px 0 10px; font-family: Georgia, "Times New Roman", serif; font-s
 .naip-availability { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; margin-top: 11px; padding: 9px 10px; color: #8fa49c; border: 1px solid rgba(114,173,157,.17); border-radius: 8px; background: rgba(114,173,157,.055); font-size: 8px; line-height: 1.4; }
 .naip-availability strong { margin-left: auto; color: #bfccc7; font-size: 8px; }
 .naip-availability small { width: 100%; color: #efb1a8; font-size: 8px; }
+.international-availability:not(.error) small { color: #9aada6; }
+.cloud-mask-setting { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.cloud-mask-setting > label { display: flex; align-items: center; gap: 8px; color: #cdd6d2; font-size: 11px; cursor: pointer; }
+.cloud-mask-setting input { accent-color: var(--gold); }
 .naip-availability.error { color: #efb1a8; border-color: rgba(224,113,97,.23); background: rgba(224,113,97,.06); }
 .select-wrap { position: relative; }
 .select-wrap select { appearance: none; padding-right: 31px; }
@@ -181,11 +185,11 @@ h1 { margin: 13px 0 10px; font-family: Georgia, "Times New Roman", serif; font-s
 .naip-preview-footer > div { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 4px; }
 .naip-preview-footer span { color: #738880; font-size: 8px; }
 .naip-preview-footer strong { color: #bccac4; font-size: 9px; font-weight: 600; }
-.naip-preview-footer .naip-credit { color: #9aada6; font-size: 8px; }
+.naip-preview-footer .naip-credit { color: #9aada6; font-size: 8px; overflow-wrap: anywhere; }
 .naip-preview-footer .osm-download { flex: 0 0 auto; margin-top: 0; }
 .manifest-download { height: 38px; display: flex; flex: 0 0 auto; align-items: center; gap: 7px; padding: 0 11px; color: #9aada6; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; font-size: 9px; }
 .manifest-download:hover { color: var(--gold); border-color: rgba(226,185,111,.28); }
-.package-actions { min-height: 58px; display: flex; align-items: center; justify-content: flex-end; gap: 9px; padding: 10px 13px; border-top: 1px solid var(--line); background: #121f1c; }
+.package-actions { min-height: 58px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; padding: 10px 13px; border-top: 1px solid var(--line); background: #121f1c; }
 .terrain-pane > .package-actions { position: absolute; z-index: 4; left: 12px; bottom: 50px; min-height: 0; padding: 0; border: 0; background: transparent; }
 a[href$="/download/original"], a[href$="/download/imagery"] { display: none; }
 .package-actions .download-button { height: 38px; }
@@ -253,6 +257,9 @@ a[href$="/download/original"], a[href$="/download/imagery"] { display: none; }
 .recent-strip > span { margin-right: 4px; color: #63766f; text-transform: uppercase; font-size: 8px; letter-spacing: .8px; }
 .recent-strip button { max-width: 190px; display: flex; align-items: center; gap: 5px; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8da098; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.018); font-size: 8px; cursor: pointer; }
 .empty-strip { display: flex; color: #64766f; font-size: 10px; }
+
+.settings-error { margin: 0 0 10px; }
+.settings-error button { display: block; margin-top: 8px; padding: 5px 8px; border: 1px solid currentColor; border-radius: 5px; color: inherit; background: transparent; cursor: pointer; font: inherit; }
 
 @media (max-width: 1050px) {
   body { overflow: auto; }

@@ -6,6 +6,8 @@ import type { BoundingBox, TerrainPreview } from '../types'
 export type ColorRamp = 'topographic' | 'ember' | 'glacial'
 
 type Props = {
+  overlay?: string
+  onUnavailable: () => void
   preview: TerrainPreview
   bounds: BoundingBox
   exaggeration: number
@@ -29,10 +31,15 @@ function sameBounds(left: BoundingBox, right: BoundingBox) {
     && left.north === right.north
 }
 
-function geographicSceneDimensions(bounds: BoundingBox, rows: number, columns: number) {
+function geographicSceneDimensions(bounds: BoundingBox, rows: number, columns: number, preview: TerrainPreview) {
+  const { dimensions_m, crs, bounds: extent } = preview.spatial
+  if (crs === "EPSG:4326" && extent.length === 4) {
+    const [west, south, east, north] = extent
+    bounds = { west, south, east, north }
+  }
   const centerLatitude = ((bounds.south + bounds.north) / 2) * (Math.PI / 180)
-  const widthMeters = Math.abs(bounds.east - bounds.west) * 111_320 * Math.max(0.01, Math.cos(centerLatitude))
-  const depthMeters = Math.abs(bounds.north - bounds.south) * 110_574
+  const widthMeters = dimensions_m?.[0] ?? Math.abs(bounds.east - bounds.west) * 111_320 * Math.max(0.01, Math.cos(centerLatitude))
+  const depthMeters = dimensions_m?.[1] ?? Math.abs(bounds.north - bounds.south) * 110_574
 
   if (!Number.isFinite(widthMeters) || !Number.isFinite(depthMeters) || Math.max(widthMeters, depthMeters) < 1) {
     const width = 10
@@ -81,7 +88,13 @@ function terrainColor(value: number, ramp: ColorRamp) {
   return new THREE.Color(palette[palette.length - 1][1])
 }
 
-export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRamp, showSeaLevel }: Props) {
+export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRamp, showSeaLevel, onUnavailable, overlay }: Props) {
+  const update = useRef<(() => void) | null>(null)
+  const options = useRef({ exaggeration, colorRamp, wireframe, showSeaLevel })
+  useEffect(() => {
+    options.current = { exaggeration, colorRamp, wireframe, showSeaLevel }
+    update.current?.()
+  }, [exaggeration, colorRamp, wireframe, showSeaLevel])
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<TerrainView | null>(null)
   const [sample, setSample] = useState<number | null>(null)
@@ -101,6 +114,7 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
     renderer.toneMappingExposure = 1.08
     renderer.shadowMap.enabled = true
     host.appendChild(renderer.domElement)
+    renderer.domElement.addEventListener('webglcontextlost', onUnavailable)
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
@@ -110,7 +124,7 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
     const { rows, columns, values, valid_mask: validMask } = preview.grid
     const { minimum, maximum } = preview.statistics
     const elevationRange = Math.max(1, maximum - minimum)
-    const { width, depth, metersToScene } = geographicSceneDimensions(bounds, rows, columns)
+    const { width, depth, metersToScene } = geographicSceneDimensions(bounds, rows, columns, preview)
     // ArcGIS-style scaling: 1x uses the same scale for horizontal meters and elevation meters.
     const heightScale = elevationRange * metersToScene * exaggeration
     const seaLevelY = seaReferencePosition(minimum, maximum, heightScale)
@@ -136,11 +150,13 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
 
     const positions = new Float32Array(rows * columns * 3)
     const colors = new Float32Array(rows * columns * 3)
+    const uv = new Float32Array(rows * columns * 2)
     const indices: number[] = []
 
     for (let row = 0; row < rows; row += 1) {
       for (let column = 0; column < columns; column += 1) {
         const offset = (row * columns + column) * 3
+        uv.set([(column + 0.5) / columns, 1 - (row + 0.5) / rows], 2 * (row * columns + column))
         const normalized = (values[row][column] - minimum) / elevationRange
         positions[offset] = (column / (columns - 1) - 0.5) * width
         positions[offset + 1] = (values[row][column] - minimum) * metersToScene * exaggeration
@@ -166,6 +182,7 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
     geometry.setIndex(indices)
     geometry.computeVertexNormals()
     const material = new THREE.MeshStandardMaterial({
@@ -179,6 +196,15 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
     mesh.castShadow = true
     mesh.receiveShadow = true
     scene.add(mesh)
+    const texture = overlay ? new THREE.TextureLoader().load(overlay) : null
+    if (texture) {
+      texture.colorSpace = THREE.SRGBColorSpace
+      const layer = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        map: texture, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      }))
+      scene.add(layer)
+    }
 
     const base = new THREE.Mesh(
       new THREE.BoxGeometry(width + 0.16, 0.32, depth + 0.16),
@@ -188,52 +214,47 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
     base.receiveShadow = true
     scene.add(base)
 
-    if (showSeaLevel) {
-      const plane = new THREE.Mesh(
-        new THREE.PlaneGeometry(width + 0.8, depth + 0.8),
-        new THREE.MeshPhysicalMaterial({
-          color: '#39b9dd',
-          transparent: true,
-          opacity: 0.3,
-          roughness: 0.24,
-          metalness: 0,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        }),
-      )
-      plane.rotation.x = -Math.PI / 2
-      plane.position.y = seaLevelY
-      plane.renderOrder = 3
-      scene.add(plane)
-
-      const gapHeight = Math.abs(seaLevelY)
-      if (gapHeight > 0.02) {
-        const volume = new THREE.Mesh(
-          new THREE.BoxGeometry(width + 0.18, gapHeight, depth + 0.18),
-          new THREE.MeshBasicMaterial({
-            color: '#1689aa',
-            transparent: true,
-            opacity: 0.065,
-            side: THREE.BackSide,
-            depthWrite: false,
-          }),
-        )
-        volume.position.y = seaLevelY / 2
-        volume.renderOrder = 1
-        scene.add(volume)
+    const sea = new THREE.Group()
+    scene.add(sea)
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(width + 0.8, depth + 0.8),
+      new THREE.MeshPhysicalMaterial({ color: '#39b9dd', transparent: true, opacity: 0.3,
+        roughness: 0.24, side: THREE.DoubleSide, depthWrite: false }))
+    plane.rotation.x = -Math.PI / 2
+    plane.renderOrder = 3
+    const volume = new THREE.Mesh(new THREE.BoxGeometry(width + 0.18, 1, depth + 0.18),
+      new THREE.MeshBasicMaterial({ color: '#1689aa', transparent: true, opacity: 0.065,
+        side: THREE.BackSide, depthWrite: false }))
+    const gauge = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0),
+    ]), new THREE.LineBasicMaterial({ color: '#76ddf3' }))
+    gauge.position.set(width / 2 + 0.52, 0, depth / 2 + 0.5)
+    sea.add(plane, volume, gauge)
+    let previousRamp = colorRamp
+    update.current = () => {
+      const current = options.current
+      const scale = metersToScene * current.exaggeration
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < columns; x++) {
+          const offset = 3 * (y * columns + x)
+          const dz = values[y][x] - minimum
+          positions[offset + 1] = dz * scale
+          if (previousRamp !== current.colorRamp) terrainColor(dz / elevationRange, current.colorRamp).toArray(colors, offset)
+        }
       }
-
-      const gaugeX = width / 2 + 0.52
-      const gaugeZ = depth / 2 + 0.5
-      const gauge = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(gaugeX, 0, gaugeZ),
-          new THREE.Vector3(gaugeX, seaLevelY, gaugeZ),
-        ]),
-        new THREE.LineBasicMaterial({ color: '#76ddf3', transparent: true, opacity: 0.95 }),
-      )
-      scene.add(gauge)
+      previousRamp = current.colorRamp
+      geometry.attributes.position.needsUpdate = true
+      geometry.attributes.color.needsUpdate = true
+      geometry.computeVertexNormals()
+      geometry.computeBoundingSphere()
+      material.wireframe = current.wireframe
+      const level = seaReferencePosition(minimum, maximum, elevationRange * scale)
+      sea.visible = current.showSeaLevel
+      plane.position.y = gauge.scale.y = level
+      volume.visible = Math.abs(level) > 0.02
+      volume.position.y = level / 2
+      volume.scale.y = Math.abs(level)
     }
+    update.current()
 
     scene.add(new THREE.HemisphereLight('#dceadf', '#17312b', 1.8))
     const sun = new THREE.DirectionalLight('#ffe4ae', 3.2)
@@ -299,10 +320,13 @@ export function TerrainScene({ preview, bounds, exaggeration, wireframe, colorRa
           objectMaterials.forEach((objectMaterial) => objectMaterial.dispose())
         }
       })
+      update.current = null
+      renderer.domElement.removeEventListener('webglcontextlost', onUnavailable)
+      texture?.dispose()
       renderer.dispose()
       host.removeChild(renderer.domElement)
     }
-  }, [bounds, colorRamp, exaggeration, preview, showSeaLevel, wireframe])
+  }, [bounds, preview, overlay, onUnavailable])
 
   const floorElevation = preview.statistics.minimum
   const floorRelation = floorElevation > 0

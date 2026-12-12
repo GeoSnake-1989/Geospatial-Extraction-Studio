@@ -1,8 +1,10 @@
 from __future__ import annotations
+from ..job_control import checkpoint
 
 import asyncio
 import json
 import math
+import re
 import struct
 import zlib
 from dataclasses import dataclass
@@ -20,12 +22,45 @@ from shapely.geometry import box, shape
 from shapely.ops import unary_union
 
 from ..config import (
+    MPC_NAIP_COLLECTION,
+    MPC_NAIP_SEARCH,
+    MPC_NAIP_SIGN,
     NAIP_MAX_OUTPUT_PIXELS,
     NAIP_SIGN_URL,
     NAIP_STAC_COLLECTION_URL,
     NAIP_STAC_SEARCH_URL,
 )
 from ..models import BoundingBox, NAIPBands, NAIPSelectionMode
+from ..limits import ensure_disk_space
+from .reuse import CC_BY, REVIEW_DATE
+
+
+CONUS = frozenset(
+    "al ar az ca co ct dc de fl ga ia id il in ks ky la ma md me mi mn mo ms mt "
+    "nc nd ne nh nj nm nv ny oh ok or pa ri sc sd tn tx ut va vt wa wi wv wy".split()
+)
+AGENCY_GUIDANCE = {
+    "USDA": "https://www.fpacbc.usda.gov/geospatial-services/customer-services",
+    "USGS": "https://www.usgs.gov/national-map-supporting-themes",
+}
+AGENCY_NOTE = (
+    "Microsoft lists the NAIP collection as 'proprietary' without linked terms. "
+    "Export relies on USDA and USGS public-domain guidance for USDA NAIP imagery "
+    "in the contiguous United States. This guidance applies only to the imagery."
+)
+
+
+def _usda_licensor(providers: list | tuple) -> bool:
+    found = False
+    for provider in providers:
+        roles = provider.get("roles")
+        if not isinstance(roles, list):
+            return False
+        if "licensor" in roles or "producer" in roles:
+            if provider.get("name") != "USDA Farm Service Agency":
+                return False
+            found |= "licensor" in roles and "producer" in roles
+    return found
 
 
 class NAIPProviderError(RuntimeError):
@@ -48,6 +83,9 @@ class NAIPItem:
     stac_item_url: str | None = None
     stac_license_links: tuple[dict[str, str], ...] = ()
     asset_license_links: tuple[dict[str, str], ...] = ()
+    collection_id: str | None = None
+    state: str | None = None
+    property_license: str | None = None
 
     @classmethod
     def from_feature(cls, feature: dict[str, Any]) -> "NAIPItem":
@@ -57,13 +95,19 @@ class NAIPItem:
         raw_datetime = str(properties.get("datetime") or "")
         raw_year = properties.get("naip:year") or raw_datetime[:4]
         epsg = properties.get("proj:epsg")
-        raw_providers = feature.get("providers") or []
+        if properties.get("proj:code") is not None:
+            code = re.fullmatch(r"EPSG:([1-9][0-9]*)", str(properties["proj:code"]))
+            if not code or (epsg is not None and str(epsg) != code[1]):
+                raise NAIPProviderError("Unsupported or conflicting NAIP projection metadata")
+            epsg = int(code[1])
+        gsd = float(properties.get("gsd") or 0)
+        raw_providers = [*(feature.get("providers") or []), *(properties.get("providers") or [])]
         providers = tuple(
             dict(provider)
             for provider in raw_providers
             if isinstance(provider, dict)
         )
-        raw_links = feature.get("links") or []
+        raw_links = [*(feature.get("links") or []), *(properties.get("links") or [])]
         stac_item_url = next(
             (
                 str(link["href"])
@@ -103,13 +147,14 @@ class NAIPItem:
             for key in ("title", "description", "type", "roles", "license", "attribution")
             if key in asset
         }
-        if len(raw_bbox) < 4 or not asset.get("href") or not epsg or not raw_year:
+        if (len(raw_bbox) < 4 or not asset.get("href") or not epsg or not raw_year
+                or not math.isfinite(gsd) or gsd <= 0):
             raise NAIPProviderError("The NAIP catalog returned an item with incomplete spatial metadata")
         return cls(
             id=str(feature["id"]),
             year=int(raw_year),
             acquisition_datetime=raw_datetime,
-            gsd_m=float(properties.get("gsd") or 1.0),
+            gsd_m=gsd,
             epsg=int(epsg),
             href=str(asset["href"]),
             bbox=tuple(float(value) for value in raw_bbox[:4]),
@@ -120,6 +165,9 @@ class NAIPItem:
             stac_item_url=stac_item_url,
             stac_license_links=stac_license_links,
             asset_license_links=asset_license_links,
+            collection_id=feature.get("collection"),
+            property_license=properties.get("license"),
+            state=str(properties.get("naip:state") or "") or None,
         )
 
     def footprint(self):
@@ -141,12 +189,12 @@ class NAIPProvider:
         "public-domain",
         "us-pd",
     }
-    license_note = (
-        "Asset-level STAC license metadata takes precedence over item metadata only "
-        "when the declarations do not conflict; item metadata otherwise takes precedence "
-        "over collection metadata. Legacy non-SPDX asset or item values require a "
-        "same-record license link. Conflicts or missing terms disable extraction."
-    )
+    license_note = "Keep the USDA source credit and license record. Identify any changes when sharing."
+    standard_terms = {
+        "cc-by-4.0": CC_BY,
+        "cc0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "pddl-1.0": "https://opendatacommons.org/licenses/pddl/1-0/",
+    }
 
     def __init__(
         self,
@@ -178,7 +226,7 @@ class NAIPProvider:
             if isinstance(provider, dict)
         ]
         return {
-            "id": str(payload.get("id") or "naip"),
+            "id": payload.get("id"),
             "title": payload.get("title"),
             "license": payload.get("license"),
             "license_links": license_links,
@@ -231,7 +279,55 @@ class NAIPProvider:
         collection_links = tuple(self.collection_metadata.get("license_links") or ())
         return collection_license, "collection", collection_links
 
-    def validate_selected_item_licenses(self, items: list[NAIPItem]) -> None:
+    def _uses_agency_guidance(self, items: list[NAIPItem]) -> bool:
+        # Supplemental evidence applies solely to the known unlinked MPC record.
+        metadata = self.collection_metadata
+        if not (
+            items
+            and self.collection_url == MPC_NAIP_COLLECTION
+            and self.search_url == MPC_NAIP_SEARCH
+            and self.sign_url == MPC_NAIP_SIGN
+            and metadata.get("id") == "naip"
+            and metadata.get("source_url") == MPC_NAIP_COLLECTION
+            and metadata.get("license") == "proprietary"
+            and not metadata.get("license_links")
+            and _usda_licensor(metadata.get("providers") or [])
+        ):
+            return False
+        for item in items:
+            if (
+                item.collection_id != "naip"
+                or item.state not in CONUS
+                or not item.id.startswith(f"{item.state}_")
+                or item.stac_item_url != f"{MPC_NAIP_COLLECTION}/items/{item.id}"
+                or (item.stac_providers and not _usda_licensor(item.stac_providers))
+                or item.stac_license or item.stac_license_links
+                or (item.asset_metadata or {}).get("license") or item.asset_license_links
+            ):
+                return False
+            prefix = f"https://naipeuwest.blob.core.windows.net/naip/v002/{item.state}/{item.year}/"
+            if not item.href.startswith(prefix):
+                return False
+            path = re.fullmatch(
+                rf"{item.state}_[0-9]+cm_{item.year}/[0-9]+/(?:[0-9]+/)?([A-Za-z0-9_-]+)\.tif",
+                item.href[len(prefix):],
+            )
+            # Older item IDs may append a processing date absent from the blob name.
+            if not path or not re.fullmatch(rf"{item.state}_{path[1]}(?:_[0-9]{{8}})?", item.id):
+                return False
+        return True
+
+    def validate_selected_item_licenses(self, items: list[NAIPItem]) -> dict[str, Any]:
+        """Return the evidence shared by discovery, the GeoTIFF and the export manifest."""
+        if self._uses_agency_guidance(items):
+            return {
+                "license_note": AGENCY_NOTE,
+                "source_license_summary": self.source_license_summary(items),
+                "agency_guidance": AGENCY_GUIDANCE,
+                "terms_reviewed": REVIEW_DATE,
+                "terms_urls": list(AGENCY_GUIDANCE.values()),
+                "source_urls": list(AGENCY_GUIDANCE.values()),
+            }
         try:
             self.validate_collection_license_metadata(self.collection_metadata)
         except ValueError as exc:
@@ -253,16 +349,49 @@ class NAIPProvider:
                     "without a same-record linked license text; extraction is disabled until its "
                     "redistribution terms can be verified"
                 )
+        # A link by itself documents a claim but does not establish reuse rights.
+        declared = str(self.collection_metadata.get("license") or "").strip().casefold()
+        if declared not in self.recognized_license_declarations:
+            raise NAIPProviderError("Unreviewed NAIP collection terms. Choose a different acquisition.")
+        terms = self.standard_terms.get(declared)
+        links = list(self.collection_metadata.get("license_links") or [])
+        for item in items:
+            for value in (item.stac_license, item.property_license, (item.asset_metadata or {}).get("license")):
+                if value and str(value).strip().casefold() != declared:
+                    raise NAIPProviderError("Unreviewed or conflicting NAIP tile terms.")
+            links.extend((*item.stac_license_links, *item.asset_license_links))
+        if any(not terms or link.get("href") not in (terms, terms.rstrip("/")) for link in links):
+            raise NAIPProviderError("Unreviewed NAIP license link.")
+        return {
+            "license_note": self.license_note,
+            "terms_urls": [terms] if terms else [],
+            "source_urls": [terms] if terms else [],
+            "terms_reviewed": REVIEW_DATE,
+            "source_license_summary": self.source_license_summary(items),
+        }
+
+    def _license_status(self, items: list[NAIPItem]) -> dict[str, Any]:
+        try:
+            return {"export_blocked": None, "attribution": self.attribution, **self.validate_selected_item_licenses(items)}
+        except NAIPProviderError as exc:
+            return {
+                "export_blocked": f"Coverage only. {exc}",
+                "source_license_summary": self.collection_metadata.get("license") or "Unverified",
+                "license_note": self.license_note,
+            }
 
     async def _load_collection_metadata(self, client: httpx.AsyncClient) -> None:
         try:
             response = await client.get(self.collection_url)
             response.raise_for_status()
+            if self.collection_url == MPC_NAIP_COLLECTION and str(response.url) != MPC_NAIP_COLLECTION:
+                raise ValueError("unexpected NAIP collection endpoint")
             payload = response.json()
             if not isinstance(payload, dict):
                 raise ValueError("collection response is not an object")
             metadata = self.collection_metadata_from_payload(payload)
-            self.validate_collection_license_metadata(metadata)
+            # Discovery is read-only. Export independently validates the live
+            # collection and selected items before signing or reading any pixels.
             self.collection_metadata = metadata
         except (httpx.HTTPError, ValueError) as exc:
             raise NAIPProviderError(
@@ -278,13 +407,16 @@ class NAIPProvider:
         }
         url: str | None = self.search_url
         features: list[dict[str, Any]] = []
-        headers = {"User-Agent": "GeospatialExtractionStudio/0.4.6 (local NAIP extractor)"}
+        headers = {"User-Agent": "GeospatialExtractionStudio/0.5.0 (local NAIP extractor)"}
         async with httpx.AsyncClient(timeout=45, headers=headers, follow_redirects=True) as client:
             await self._load_collection_metadata(client)
             while url and len(features) < 5_000:
+                checkpoint()
                 try:
                     response = await client.get(url, params=params)
                     response.raise_for_status()
+                    if self.search_url == MPC_NAIP_SEARCH and str(response.url).partition("?")[0] != MPC_NAIP_SEARCH:
+                        raise ValueError("unexpected NAIP search endpoint")
                     payload = response.json()
                 except (httpx.HTTPError, ValueError) as exc:
                     raise NAIPProviderError(f"The NAIP catalog is unavailable: {exc}") from exc
@@ -295,6 +427,8 @@ class NAIPProvider:
                 )
                 url = str(next_link["href"]) if next_link and next_link.get("href") else None
                 params = None
+            if url:
+                raise NAIPProviderError("NAIP catalog results exceed the local search budget; select a smaller area or a narrower survey")
         items: list[NAIPItem] = []
         for feature in features:
             try:
@@ -316,8 +450,10 @@ class NAIPProvider:
 
     def summarize(self, bounds: BoundingBox, items: list[NAIPItem]) -> dict[str, Any]:
         by_year: dict[int, list[NAIPItem]] = {}
+        aoi = box(bounds.west, bounds.south, bounds.east, bounds.north)
         for item in items:
-            by_year.setdefault(item.year, []).append(item)
+            if item.footprint().intersects(aoi):
+                by_year.setdefault(item.year, []).append(item)
         years: list[dict[str, Any]] = []
         latest_complete_year: int | None = None
         for year in sorted(by_year, reverse=True):
@@ -330,6 +466,7 @@ class NAIPProvider:
             years.append(
                 {
                     "year": year,
+                    **self._license_status(year_items),
                     "coverage_percent": round(coverage * 100, 1),
                     "fully_covered": coverage >= 0.995,
                     "tile_count": len(year_items),
@@ -340,16 +477,14 @@ class NAIPProvider:
                 }
             )
         latest_items = self.select_items(bounds, items, NAIPSelectionMode.latest_per_tile, None)
-        self.validate_selected_item_licenses(latest_items)
         latest_dates = sorted(item.acquisition_datetime for item in latest_items if item.acquisition_datetime)
         latest_gsd = min(item.gsd_m for item in latest_items)
         return {
             "provider": self.provider_name,
             "catalog": "Microsoft Planetary Computer STAC collection naip",
+            **self._license_status(latest_items),
             "collection": self.collection_metadata,
             "attribution": self.attribution,
-            "license_note": self.license_note,
-            "source_license_summary": self.source_license_summary(latest_items),
             "latest_complete_year": latest_complete_year,
             "latest_acquisition_date": latest_dates[-1] if latest_dates else None,
             "latest_per_tile_years": sorted({item.year for item in latest_items}, reverse=True),
@@ -380,7 +515,7 @@ class NAIPProvider:
 
         if mode == NAIPSelectionMode.latest_complete:
             for candidate_year in sorted({item.year for item in items}, reverse=True):
-                selected = [item for item in items if item.year == candidate_year]
+                selected = [item for item in items if item.year == candidate_year and item.footprint().intersects(aoi)]
                 if self.coverage(bounds, selected) >= 0.995:
                     return selected
             raise NAIPProviderError("No single NAIP acquisition year completely covers the selected location")
@@ -400,11 +535,13 @@ class NAIPProvider:
         return selected
 
     async def _sign_items(self, items: list[NAIPItem]) -> list[str]:
-        headers = {"User-Agent": "GeospatialExtractionStudio/0.4.6 (local NAIP extractor)"}
+        headers = {"User-Agent": "GeospatialExtractionStudio/0.5.0 (local NAIP extractor)"}
         async with httpx.AsyncClient(timeout=30, headers=headers, follow_redirects=True) as client:
+            limiter = asyncio.Semaphore(4)
             async def sign_item(item: NAIPItem) -> str:
                 try:
-                    response = await client.get(self.sign_url, params={"href": item.href})
+                    async with limiter:
+                        response = await client.get(self.sign_url, params={"href": item.href})
                     response.raise_for_status()
                     return str(response.json()["href"])
                 except (httpx.HTTPError, KeyError, ValueError) as exc:
@@ -420,6 +557,7 @@ class NAIPProvider:
         bands: NAIPBands,
         selection_mode: NAIPSelectionMode,
         output_path: Path,
+        evidence: dict[str, Any],
     ) -> dict[str, Any]:
         target_epsg = items[0].epsg
         target_crs = f"EPSG:{target_epsg}"
@@ -433,8 +571,8 @@ class NAIPProvider:
             bounds.north,
             densify_pts=21,
         )
-        width = math.ceil((target_bounds[2] - target_bounds[0]) / resolution)
-        height = math.ceil((target_bounds[3] - target_bounds[1]) / resolution)
+        width = math.ceil(target_bounds[2] / resolution) - math.floor(target_bounds[0] / resolution)
+        height = math.ceil(target_bounds[3] / resolution) - math.floor(target_bounds[1] / resolution)
         pixel_count = width * height
         if pixel_count > self.max_output_pixels:
             raise NAIPProviderError(
@@ -442,6 +580,7 @@ class NAIPProvider:
                 f"reduce the area below the {self.max_output_pixels:,}-pixel safety limit"
             )
         indexes = [1, 2, 3] if bands == NAIPBands.rgb else [1, 2, 3, 4]
+        ensure_disk_space(output_path, pixel_count * len(indexes) * 3)
         datasets: list[Any] = []
         sources: list[Any] = []
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -454,6 +593,7 @@ class NAIPProvider:
         try:
             with rasterio.Env(**env_options):
                 for item, url in zip(items, signed_urls, strict=True):
+                    checkpoint()
                     dataset = rasterio.open(url)
                     datasets.append(dataset)
                     if dataset.count < len(indexes):
@@ -480,6 +620,7 @@ class NAIPProvider:
                         "driver": "GTiff",
                         "compress": "DEFLATE",
                         "predictor": 2,
+                        "ALPHA": "NO",
                         "tiled": True,
                         "blockxsize": 512,
                         "blockysize": 512,
@@ -504,16 +645,20 @@ class NAIPProvider:
                 provider=self.provider_name,
                 product=self.product_name,
                 attribution=self.attribution,
-                source_license_summary=self.source_license_summary(items),
+                source_license_summary=evidence["source_license_summary"],
                 collection_license=str(self.collection_metadata.get("license") or "Not declared"),
                 collection_license_url=str(
                     (self.collection_metadata.get("license_links") or [{}])[0].get("href")
                     or "Not declared"
                 ),
-                license_note=self.license_note,
+                license_note=evidence["license_note"],
+                terms_reviewed=evidence["terms_reviewed"],
+                terms_urls=" ".join(evidence["terms_urls"]),
                 selection_mode=selection_mode.value,
                 acquisition_years=",".join(str(value) for value in sorted({item.year for item in items})),
             )
+            if "agency_guidance" in evidence:
+                dataset.update_tags(agency_guidance=json.dumps(evidence["agency_guidance"]))
             factors = [factor for factor in (2, 4, 8, 16, 32) if min(dataset.width, dataset.height) // factor >= 64]
             if factors:
                 dataset.build_overviews(factors, Resampling.average)
@@ -567,8 +712,13 @@ class NAIPProvider:
     ) -> dict[str, Any]:
         items = await self.search(bounds)
         selected = self.select_items(bounds, items, selection_mode, year)
-        self.validate_selected_item_licenses(selected)
+        evidence = self.validate_selected_item_licenses(selected)
+        checkpoint(45, "Preparing NAIP source tiles and mosaic")
         signed_urls = await self._sign_items(selected)
+        if "agency_guidance" in evidence and any(
+            url.partition("?")[0] != item.href for url, item in zip(signed_urls, selected, strict=True)
+        ):
+            raise NAIPProviderError("Signed NAIP asset does not match the verified source")
         spatial = await asyncio.to_thread(
             self._write_mosaic,
             bounds,
@@ -577,6 +727,7 @@ class NAIPProvider:
             bands,
             selection_mode,
             output_path,
+            evidence,
         )
         preview = await asyncio.to_thread(self._write_preview, output_path, preview_path)
         dates = sorted(item.acquisition_datetime for item in selected if item.acquisition_datetime)
@@ -586,14 +737,15 @@ class NAIPProvider:
             "catalog": "Microsoft Planetary Computer STAC collection naip",
             "collection": self.collection_metadata,
             "attribution": self.attribution,
-            "license_note": self.license_note,
-            "source_license_summary": self.source_license_summary(selected),
+            **evidence,
             "selection_mode": selection_mode.value,
             "requested_year": year,
             "bounds_wgs84": bounds.model_dump(),
             "items": [
                 {
                     "id": item.id,
+                    "collection_id": item.collection_id,
+                    "state": item.state,
                     "year": item.year,
                     "acquisition_datetime": item.acquisition_datetime,
                     "gsd_m": item.gsd_m,
@@ -601,6 +753,7 @@ class NAIPProvider:
                     "source_href": item.href,
                     "stac_item_url": item.stac_item_url,
                     "license": item.stac_license,
+                    "property_license": item.property_license,
                     "license_links": list(item.stac_license_links),
                     "asset_license_links": list(item.asset_license_links),
                     "effective_license": dict(
@@ -618,8 +771,8 @@ class NAIPProvider:
             "provider": self.provider_name,
             "product": self.product_name,
             "attribution": self.attribution,
-            "license_note": self.license_note,
-            "source_license_summary": self.source_license_summary(selected),
+            "license_note": manifest["license_note"],
+            "source_license_summary": manifest["source_license_summary"],
             "years": years,
             "acquisition_start": dates[0] if dates else None,
             "acquisition_end": dates[-1] if dates else None,
@@ -630,6 +783,8 @@ class NAIPProvider:
         }
 
     def source_license_summary(self, items: list[NAIPItem]) -> str:
+        if self._uses_agency_guidance(items):
+            return "USDA and USGS identify NAIP imagery as public domain. Microsoft STAC lists 'proprietary' without linked terms."
         source_licenses: set[str] = set()
         for item in items:
             declaration, level, effective_links = self.effective_item_license(item)
